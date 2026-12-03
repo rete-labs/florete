@@ -20,7 +20,7 @@ The C1 ctrl artifact for mesh-flor:
   "schema_version": "1.0",
   "plane": { "ctrl": { "obeys_mgmt_version": 42 } },
   "version": 17,
-  "workload": "spiffe://flor.demo/workload/alpha/rete",
+  "workload": "spiffe://acme.example/workload/alpha/rete",
   "generated_at": "2026-04-20T12:00:00Z",
   "payload": {
     "schema_version": "1.0",
@@ -32,14 +32,14 @@ The C1 ctrl artifact for mesh-flor:
     "label_bindings": [
       {
         "scope": "ingress",
-        "target": "spiffe://flor.demo/service/api",
-        "initiator": "spiffe://flor.demo/user/alice",
+        "target": "spiffe://acme.example/service/api",
+        "initiator": "spiffe://acme.example/user/alice",
         "in": { "link": "beta", "label": 9 }
       },
       {
         "scope": "egress",
-        "target": "spiffe://flor.demo/service/mongodb",
-        "initiator": "spiffe://flor.demo/service/api",
+        "target": "spiffe://acme.example/service/mongodb",
+        "initiator": "spiffe://acme.example/service/api",
         "out": { "link": "beta", "label": 11 }
       }
     ]

@@ -189,6 +189,8 @@ A supervised workload is named `workload/<node>/<name>`, and the supervisor `wor
 
 The vertex's configuration lists the TLS principals it terminates mTLS for as its `attachments`, the principals attached to the vertex from above ([DSGN-A0-20](#decision-log)).
 
+IP applications reach a rete's services by the hostnames, aliases and ports [IP Integration](/docs/implementation/c0-tended-tunnels/ip-integration) designs.
+
 ## From A0 to C0
 
 A node moves to C0 by installing C0 and re-enrolling with a fresh bundle, and nothing is migrated ([DSGN-A0-21](#decision-log)). Every part of a C0 scope root that A0 lacks comes from C0's agent or from the bundle. What A0's store left under `artifacts/` stays behind, inert, unless the scope root is removed first.

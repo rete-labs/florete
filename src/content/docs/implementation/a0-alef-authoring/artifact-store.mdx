@@ -13,7 +13,7 @@ If you write or read artifacts from a command or a workload, [Using the store](#
 
 **What the handle names is what a write is held to.** A handle bound to a node admits that node's documents and refuses any other, so a bundle carrying another node's artifact never lands. A handle bound to none sorts each document by the node its own address carries, and what it checks is that the document parses, belongs to this rete, and joins a coherent set.
 
-**An artifact is addressed to a workload, and that address is its key.** The envelope names one node-scoped workload — `spiffe://flor.demo/workload/alpha/hop` — and one plane, and the pair is how every caller asks for it. A node's **set** is its mgmt documents at one version, and the version numbers the set's content — its payloads and its membership — so a set signed again over the same content keeps its version. In A0 a set holds one document, its vertex's.
+**An artifact is addressed to a workload, and that address is its key.** The envelope names one node-scoped workload — `spiffe://acme.example/workload/alpha/hop` — and one plane, and the pair is how every caller asks for it. A node's **set** is its mgmt documents at one version, and the version numbers the set's content — its payloads and its membership — so a set signed again over the same content keeps its version. In A0 a set holds one document, its vertex's.
 
 **Two calls write, and each leaves exactly what it was given.** `flor enroll` **replaces a set**, its scope's. `rete compile` **rebuilds the store**, every set at once, so a node the source no longer names stops being shipped and an artifact no longer compiled stops being kept. An admitted write reports the version the store held before and the version it admitted; equal versions mean the content did not change.
 
@@ -239,7 +239,7 @@ Producers and consumers alike open a handle; no path leaves the store. A consume
 *Rejected* a resolved file handed to each consumer, which gives it a path and leaves nothing for a narrower access to stand behind; a handle narrowed per consumer, a narrowing nothing in one account can enforce; content handed in by a supervisor A0 does not have; the store reading the identity store itself, which couples two stores kept independent; a copy of the scope record of its own.
 
 **ART-A0-06. Key a document by (workload, plane), the workload one SPIFFE ID in the envelope.**
-The envelope names its destination in one claim, `workload`, holding a node-scoped workload's SPIFFE ID — `spiffe://flor.demo/workload/alpha/hop` — and the plane stays a claim of its own. The key reads workload first.
+The envelope names its destination in one claim, `workload`, holding a node-scoped workload's SPIFFE ID — `spiffe://acme.example/workload/alpha/hop` — and the plane stays a claim of its own. The key reads workload first.
 *Because* an artifact is one workload's configuration, its plane choosing which of the workload's configurations it is ([ID-C0-09](/docs/implementation/c0-tended-tunnels/mgmt-plane/identity#decision-log)), so the plane narrows the workload and the key reads that way.
 *Because* one typed claim validates by parsing: the kind, the trust domain and the name's syntax come from the ID's own rules, and the document states which rete it belongs to.
 *Because* a claim named for the one kind it may hold makes any other ID a contradiction at the claim itself, the ID's kind segment being the check.

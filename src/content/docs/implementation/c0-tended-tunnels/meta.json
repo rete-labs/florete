@@ -2,6 +2,7 @@
     "pages": [
         "scope",
         "data-plane",
+        "ip-integration",
         "mgmt-plane",
         "installer",
         "observability"

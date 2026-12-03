@@ -73,7 +73,7 @@ C1 adds a `signers.ctrl` block listing the rete's authorized ctrl-envelope signe
 
 ```yaml
 rete:
-  name: flor.demo                   # same as C0
+  name: acme.example                # same as C0
 
   root_ca:
     validity_days: 3650             # same as C0
@@ -124,7 +124,7 @@ The `kind: mesh` value is *structural* — it identifies the vertex code that op
 
 C1 conventions and constraints:
 
-- **Exactly one mesh-vertex per node**, named `rete` by convention. Its SPIFFE ID is `spiffe://<rete>/vertex/<node>/<vertex-name>` — e.g. alpha's rete mesh-vertex is `spiffe://flor.demo/vertex/alpha/rete`. The name is operator-chosen; `rete` is the community convention, not a reserved or validated label. A future interrete-vertex on the same node would be `vertex/alpha/interrete` by convention.
+- **Exactly one mesh-vertex per node**, named `rete` by convention. Its SPIFFE ID is `spiffe://<rete>/vertex/<node>/<vertex-name>` — e.g. alpha's rete mesh-vertex is `spiffe://acme.example/vertex/alpha/rete`. The name is operator-chosen; `rete` is the community convention, not a reserved or validated label. A future interrete-vertex on the same node would be `vertex/alpha/interrete` by convention.
 - **`agent_via:`** on the node entry names which vertex hosts the agent's `node/<node>` principal. Required when the node has multiple vertices (always in C1). The agent connects to coordinator through the named vertex's SOCKS5 listener.
 - **Mesh-vertex `type`** is the upward interface contract. `type: quic` is what mesh vertices in C1 use; this is what makes recursion work — an upper-layer mesh-vertex consuming a lower mesh-vertex sees the same QUIC interface a wire-terminating QUIC link-vertex would expose.
 - **Mesh-vertex `uses:`** lists the link-vertex names this mesh-vertex relies upon. Multiple link-vertices supports the canonical "border" case (one Internet-facing QUIC link + one private-net UDP link) and the parallel-underlay case (e.g., dual-ethernet UDP between two nodes — two `type: udp` link-vertices on each side, both in `uses:`).
@@ -140,24 +140,27 @@ C1 adds a required `via:` field to every service entry. Because C1 nodes have mu
 ```yaml
 services:
   api:
-    at: alpha
+    at: [alpha]
     via: rete                    # REQUIRED in C1: name of vertex on alpha that hosts api
-    addr: 127.0.0.1:8000
+    upstream: 127.0.0.1:8000
+    exposed_at: 8000/tcp
     socks5_proxy: 127.0.0.1:18000
     groups: [api]
     roles: [api-backend]
   mongodb:
-    at: beta
+    at: [beta]
     via: rete
-    addr: 127.0.0.1:27017
+    upstream: 127.0.0.1:27017
+    exposed_at: 27017/tcp
     groups: [db]
   alpha/ssh:
     via: rete
-    addr: 0.0.0.0:22
+    upstream: 127.0.0.1:22
+    exposed_at: 22/tcp
     groups: [admin]
 ```
 
-`via:` names a vertex declared on the `at:` node in `nodes.yaml`. Mixed-topology opt-in (publishing a service in link-flor for private-network access) is `via: <link-vertex-name>` — no schema change.
+`via:` names a vertex declared on each `at:` node in `nodes.yaml`. Mixed-topology opt-in (publishing a service in link-flor for private-network access) is `via: <link-vertex-name>` — no schema change.
 
 ### users.yaml (additions over C0)
 
@@ -295,7 +298,7 @@ On top of C0's:
   - Each `hops[].node` is a known node. `hops[].vertex` (when present) names a mesh-vertex declared on that node; when absent, the compiler resolves it: it must be uniquely determined by the links in `allowed_links` that connect the previous mesh-vertex to any mesh-vertex on the hop node. If the lookup is ambiguous, validation fails with "specify `vertex:` to disambiguate."
   - `hops[].via` (when present) names a link-vertex on the **previous** node (the source side of this hop). When absent, there must be exactly one link in `allowed_links` connecting the previous mesh-vertex to this hop's mesh-vertex; if multiple links connect the same pair, validation fails with "specify `via:` to disambiguate."
   - Every adjacent mesh-vertex pair in the resolved path (origin → hop₁ → … → last hop) has a declared link in `allowed_links`.
-  - `to` is a published service. Its host mesh-vertex (from its `via:` binding in services.yaml) must equal the last hop's resolved mesh-vertex; for on-origin services, equal the origin mesh-vertex.
+  - `to` is a published service. Its host mesh-vertex (from its `via:` binding in services.yaml) must equal the last hop's resolved mesh-vertex; for on-origin services, equal the origin mesh-vertex. This singular-host rule does not yet cover multi-instance placement; distributed-service routing remains a required [C1 open question](../scope#open-questions), not a supported narrowing of `at:`.
 - **Principal role coherence** — services that appear as path initiators must have a `role` declared.
 
 (Label feasibility is now a ctrl-plane concern — the label allocator runs against the operator-declared paths and surfaces any infeasibility there. See [Ctrl Plane](../ctrl-plane/).)
@@ -311,7 +314,7 @@ This page covers the mgmt envelope and the per-vertex mgmt payloads. Mgmt envelo
   "schema_version": "1.0",
   "plane": "mgmt",
   "version": 42,
-  "workload": "spiffe://flor.demo/workload/alpha/agent",   // the consuming workload; workload/<node>/agent is the supervisor
+  "workload": "spiffe://acme.example/workload/alpha/agent",   // the consuming workload; workload/<node>/agent is the supervisor
   "generated_at": "2026-04-20T12:00:00Z",
   "payload": { ... },
   "signature": { "cert": "<base64-der-x509>", "value": "<base64>" }
@@ -332,7 +335,7 @@ An attachment entry:
 
 ```json
 {
-  "spiffe_id": "spiffe://flor.demo/service/api",
+  "spiffe_id": "spiffe://acme.example/service/api",
   "io": [
     { "kind": "tcp",    "upstream": "127.0.0.1:8000" },
     { "kind": "socks5", "listen":   "127.0.0.1:18000" }
@@ -356,7 +359,7 @@ The link-vertex config file is named after the vertex's `name:` field in `nodes.
   "connection_manager": { "adapters": [ { "name": "wire", "type": "udp", "listen": "0.0.0.0:4433" } ] },
   "attachments": [
     {
-      "spiffe_id": "spiffe://flor.demo/vertex/alpha/rete",
+      "spiffe_id": "spiffe://acme.example/vertex/alpha/rete",
       "io": [
         { "kind": "florio" }
       ]
@@ -368,7 +371,7 @@ The link-vertex config file is named after the vertex's `name:` field in `nodes.
       "members": [
         {
           "name": "beta",
-          "peer": "spiffe://flor.demo/vertex/beta/rete",
+          "peer": "spiffe://acme.example/vertex/beta/rete",
           "via": { "type": "udp", "adapter": "wire", "addr": "5.6.7.8:4433" }
         }
       ]
@@ -376,14 +379,14 @@ The link-vertex config file is named after the vertex's `name:` field in `nodes.
   ],
   "ingress": [
     {
-      "target": "spiffe://flor.demo/vertex/alpha/rete",
-      "allow": [ "spiffe://flor.demo/vertex/beta/rete" ]
+      "target": "spiffe://acme.example/vertex/alpha/rete",
+      "allow": [ "spiffe://acme.example/vertex/beta/rete" ]
     }
   ],
   "egress": [
     {
-      "target": "spiffe://flor.demo/vertex/beta/rete",
-      "allow": ["spiffe://flor.demo/vertex/alpha/rete"]
+      "target": "spiffe://acme.example/vertex/beta/rete",
+      "allow": ["spiffe://acme.example/vertex/alpha/rete"]
     }
   ]
 }
@@ -417,12 +420,12 @@ Mixed-topology case (publishing a regular service in link-flor for private-netwo
       "members": [
         {
           "name": "beta",
-          "peer": "spiffe://flor.demo/vertex/beta/rete",
+          "peer": "spiffe://acme.example/vertex/beta/rete",
           "via": { "type": "florio", "adapter": "via-link" }
         },
         {
           "name": "gamma",
-          "peer": "spiffe://flor.demo/vertex/gamma/rete",
+          "peer": "spiffe://acme.example/vertex/gamma/rete",
           "via": { "type": "udp", "adapter": "hop-internal", "addr": "10.0.0.7:5544" }
         }
       ]
@@ -430,13 +433,13 @@ Mixed-topology case (publishing a regular service in link-flor for private-netwo
   ],
   "attachments": [
     {
-      "spiffe_id": "spiffe://flor.demo/node/alpha",
+      "spiffe_id": "spiffe://acme.example/node/alpha",
       "io": [
         { "kind": "socks5", "listen": "127.0.0.1:1080" }
       ]
     },
     {
-      "spiffe_id": "spiffe://flor.demo/service/api",
+      "spiffe_id": "spiffe://acme.example/service/api",
       "io": [
         { "kind": "tcp",    "upstream": "127.0.0.1:8000" },
         { "kind": "socks5", "listen":   "127.0.0.1:18000" }
@@ -445,15 +448,20 @@ Mixed-topology case (publishing a regular service in link-flor for private-netwo
   ],
   "ingress": [
     {
-      "target": "spiffe://flor.demo/service/api",
-      "allow": ["spiffe://flor.demo/user/alice"]
+      "target": "spiffe://acme.example/service/api",
+      "allow": ["spiffe://acme.example/user/alice"]
     }
   ],
   "egress": [
     {
-      "target": "spiffe://flor.demo/service/mongodb",
-      "allow": ["spiffe://flor.demo/service/api"]
+      "target": "spiffe://acme.example/service/mongodb",
+      "allow": ["spiffe://acme.example/service/api"]
     }
+  ],
+  "names": [
+    { "name": "mongodb.acme.example.rete", "port": 27017, "target": "spiffe://acme.example/service/mongodb" },
+    { "name": "mongodb.acme.rete",         "port": 27017, "target": "spiffe://acme.example/service/mongodb" },
+    { "name": "mongodb.corp.acme.example", "port": 27017, "target": "spiffe://acme.example/service/mongodb" }
   ]
 }
 ```
@@ -480,24 +488,22 @@ The approved CP signing identities (`authorized_ctrl_signers`) are **not** in th
 {
   "schema_version": "1.0",
   "trust": {
-    "authorized_ctrl_signers": [ "spiffe://flor.demo/control-plane/ctrl-signer" ]
+    "authorized_ctrl_signers": [ "spiffe://acme.example/control-plane/ctrl-signer" ]
   },
   "workloads": [
     { "name": "hop-public", "run": ["flor-vertex"] },
     { "name": "rete",       "run": ["flor-vertex"] }
   ],
   "inbounds": [
-    { "principal": "spiffe://flor.demo/node/alpha", "via": { "kind": "socks5", "addr": "127.0.0.1:1080" } }
+    { "principal": "spiffe://acme.example/node/alpha", "via": { "kind": "socks5", "addr": "127.0.0.1:1080" } }
   ],
   "sync": {
-    "principal":     "spiffe://flor.demo/node/alpha",
-    "coordinator":   "spiffe://flor.demo/service/coordinator",
     "poll_interval": "5m"
   }
 }
 ```
 
-The agent supervises every entry under `workloads`, spawning each entry's `run` argv with the uniform `FLORWL_*` environment — it applies no per-entry special-casing (the link/mesh engine distinction lives in the payloads, which the agent never reads). The agent is the **sole signature verifier**: it checks every mgmt and ctrl artifact's envelope, validates the signer certificate the envelope carries against the node's trust anchors, requires its SAN kind to match the artifact's plane — `management-plane` for mgmt, `control-plane` for ctrl, narrowed further by the `authorized_ctrl_signers` list here — and stages verified configs for the vertices it spawns; see [ADR-0015](/docs/implementation/adr/0015-anchor-signer-trust-in-root-ca); the *semantic* mgmt↔ctrl join is verified by the mesh vertex itself, the only party parsing both planes (see [Ctrl Plane](../ctrl-plane/)). To reach `coordinator`, the agent acts as the principal `node/alpha`, resolving its dial-out from its own entry in `inbounds` — the compiler-projected endpoint-discovery map served on `agent.sock` (`sync` names the principal, the coordinator, and the poll cadence; the compiler guarantees the node principal exactly one inbound, hosted on the vertex `agent_via:` selects). It locates each workload's config by `name` (see [C0's node runtime layout](../../c0-tended-tunnels/mgmt-plane/validate-and-compile#node-runtime-layout)): `<name>.json` in the active mgmt set, plus the node's newest verified `ctrl/<name>@v<K>.json` slot, all verified before spawning. Artifacts carry no filesystem references — identity material loads from the scope's identity store, socket paths derive from the runtime root (see [C0's Agent page](../../c0-tended-tunnels/mgmt-plane/agent#artifact-handling)).
+The agent supervises every entry under `workloads`, spawning each entry's `run` argv with the uniform `FLORWL_*` environment — it applies no per-entry special-casing (the link/mesh engine distinction lives in the payloads, which the agent never reads). The agent is the **sole signature verifier**: it checks every mgmt and ctrl artifact's envelope, validates the signer certificate the envelope carries against the node's trust anchors, requires its SAN kind to match the artifact's plane — `management-plane` for mgmt, `control-plane` for ctrl, narrowed further by the `authorized_ctrl_signers` list here — and stages verified configs for the vertices it spawns; see [ADR-0015](/docs/implementation/adr/0015-anchor-signer-trust-in-root-ca); the *semantic* mgmt↔ctrl join is verified by the mesh vertex itself, the only party parsing both planes (see [Ctrl Plane](../ctrl-plane/)). To reach `coordinator`, the agent acts as the principal `node/alpha`, resolving its dial-out from its own entry in `inbounds` — the compiler-projected endpoint-discovery map served on `agent.sock` (`sync` holds the poll cadence alone: the principal is the node's, taken from `scope.json`, and the coordinator is the reserved service at `coordinator.<td>.rete:80`; the compiler guarantees the node principal exactly one inbound, hosted on the vertex `agent_via:` selects). It locates each workload's config by `name` (see [C0's node runtime layout](../../c0-tended-tunnels/mgmt-plane/validate-and-compile#node-runtime-layout)): `<name>.json` in the active mgmt set, plus the node's newest verified `ctrl/<name>@v<K>.json` slot, all verified before spawning. Artifacts carry no filesystem references — identity material loads from the scope's identity store, socket paths derive from the runtime root (see [C0's Agent page](../../c0-tended-tunnels/mgmt-plane/agent#artifact-handling)).
 
 The number and shape of vertices is fully driven by `workloads`. The standard mixed-topology has two (link + rete); a node with only `udp`-type links runs mesh-flor alone (one vertex, no link-flor); an enrollment-bootstrap config (single-vertex, direct UDP to mgmt01, just enough for the first sync) is also one. The agent doesn't care — it enumerates whatever it's told to.
 

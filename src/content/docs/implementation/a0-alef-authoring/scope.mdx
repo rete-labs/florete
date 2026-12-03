@@ -16,7 +16,9 @@ Limitations:
 - All **initiators** (users, and services acting as callers) can reach **targets** (services) by 1-hop connections (i.e. no relaying is supported)
 - Only TCP services are supported (can be located at the nodes as well as in internal IP LAN)
 - Only SOCKS5 inbound is supported (i.e. users must use clients with SOCKS5 support; services that connect to other services - too)
+- Client access uses a dedicated Florete browser or profile with proxy-side DNS, or a dedicated shell prepared by the user guide's `source florete-env`; A0 generates no PAC or ssh fragment. Per-tool settings and ssh `ProxyCommand` are documented alternatives, and the pilot operator announces which resources are available
 - No NAT Traversal; server nodes must be Internet-facing (have a routable public IP)
+- Nodes connect to each other over QUIC on UDP only, with no TCP fallback: a node whose network blocks UDP cannot take part
 - Nodes are desktops, laptops and servers — machines with a maintained clock, and operator who can reach them (physically or via ssh)
 - Cross-platform, with only Linux target in A0 (Mac joins in C0, Windows in C1)
 - User-mode only (system-mode joins in C0)
@@ -79,7 +81,7 @@ rete issue-bundle --node <n>    # pack identities and artifacts for a node
 
 ### Documentation
 
-- **Operator playbook** — bootstrap, issuing bundles, publishing a service, rolling out a change, emergency rollback. Includes example `flor.demo` repo.
+- **Operator playbook** — bootstrap, issuing bundles, publishing a service, rolling out a change, emergency rollback. Includes example `acme.example` repo.
 
 - **User guide** — installing `flor`, enrolling, and how to view/export logs when reporting a problem.
 

@@ -37,11 +37,11 @@ At the data level the two are isomorphic: the top-level key is the kind (`servic
 
 ```yaml
 # these are equivalent; the facade uses the left form
-services:                 #   kind: Service
-  api:                    #   name: api
-    at: alpha             #   spec:
-    addr: 127.0.0.1:8000  #     at: alpha
-                          #     addr: 127.0.0.1:8000
+services:                     #   kind: Service
+  api:                        #   name: api
+    at: [alpha]               #   spec:
+    upstream: 127.0.0.1:8000  #     at: [alpha]
+                              #     upstream: 127.0.0.1:8000
 ```
 
 ### File organization is operator-chosen
