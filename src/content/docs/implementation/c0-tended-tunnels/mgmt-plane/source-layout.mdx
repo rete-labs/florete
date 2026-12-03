@@ -45,7 +45,7 @@ Each top-level collection is, at the data level, exactly `kind`/`name`/`spec`:
 ```yaml
 services:                 #   kind: Service
   api:                    #   name: api
-    at: alpha             #   spec: { at: alpha, … }
+    at: [alpha]           #   spec: { at: [alpha], … }
 ```
 
 so a single resource can live in its own file if desired — the equivalence is complete — without adopting any object envelope.
@@ -83,7 +83,8 @@ source:                                                  # optional; which files
   exclude: ["examples/**", "vendor/**"]                  # repo-relative globs; subtracted after include
 
 rete:
-  name: flor.demo                                        # also the SPIFFE trust domain
+  name: acme.example                                     # also the SPIFFE trust domain
+  hostname_suffixes: [acme.rete, corp.acme.example]      # beside the built-in <td>.rete
 
   root_ca:
     validity_days: 3650                                  # optional; compiler default: 3650
@@ -103,7 +104,9 @@ rete:
     # they aren't committed; this block only sets policy.
 ```
 
-The rete `name` doubles as the SPIFFE trust domain: every principal in this rete has a SPIFFE ID of the form `spiffe://flor.demo/<kind>/<name>` (see [Identity & Naming](../identity#names)).
+The rete `name` doubles as the SPIFFE trust domain: every principal in this rete has a SPIFFE ID of the form `spiffe://acme.example/<kind>/<name>`. It has two or more labels, and is best a domain the operator owns (see [Identity & Naming](../identity#names)).
+
+**Hostname suffixes.** `hostname_suffixes` lists the domains under which every service also answers IP applications, beside the built-in `<td>.rete`, which no source removes. `rete init` scaffolds a short one, the trust domain with `rete` in place of its last label; the domain where the rete's applications already live is the one an operator adds ([IP Integration](/docs/implementation/c0-tended-tunnels/ip-integration)).
 
 **Source discovery (`source.include` / `source.exclude`).** Optional top-level block (not nested under `rete`), shapes *which files* the compiler treats as rete source. Omitted, the compiler uses its default: recursively glob `*.yaml`/`*.yml` under the repo, skipping `.flor/`, `bundles/`, and dotfiles (see [Source files are a recommended split](#source-files-are-a-recommended-split-not-a-requirement) above). `include` **replaces** that default glob set with an explicit, repo-relative list; `exclude` is applied **after** `include` to subtract paths — a `vendor/`/`examples/` subtree, or YAML that isn't rete source. `rete.yaml` must live at the repo root and is always read regardless of these globs (it is the anchor); without it, discovery cannot start and `rete validate`/`compile` fail. Reach for this when the rete repo shares space with unrelated YAML, or when you want discovery to be explicit rather than implicit. Nothing bypasses `source` per invocation: a flag that chose a different file set per run would be a second discovery rule, and the one that is committed is the one a reviewer sees.
 
@@ -166,42 +169,52 @@ Node-naming convention for pilots: short DNS-like names for servers (`alpha`, `w
 services:
   # Rete infrastructure — on the management node (reserved; validator enforces)
   coordinator:                     # read side — nodes poll for compiled artifacts
-    at: mgmt01
-    addr: 127.0.0.1:9000
+    at: [mgmt01]
+    upstream: 127.0.0.1:9000
+    exposed_at: 80/tcp
     groups: [coordinator-sync]
   coordinator-publisher:           # write side — operators push new state
-    at: mgmt01
-    addr: 127.0.0.1:9001           # same process as coordinator, different endpoint
+    at: [mgmt01]
+    upstream: 127.0.0.1:9001       # same process as coordinator, different endpoint
+    exposed_at: 80/tcp
     groups: [coordinator-publish]
 
   # Workload services
   api:
-    at: alpha
+    at: [alpha, beta]
     # via: hop                        # omittable in C0: alpha has one vertex
-    addr: 127.0.0.1:8000             # flor forwards here; service binds localhost
+    upstream: 127.0.0.1:8000         # flor forwards here; service binds localhost
+    upstream_timeout: 5s              # optional; defaults to 10s
+    exposed_at: 8000/tcp             # default port for this service's names
+    aliases: [api.acme.example]      # a hostname the application already has
     socks5_proxy: 127.0.0.1:18000    # SOCKS5 port flor exposes to this service
     groups: [api]                        # what group api belongs to (ingress ACL side)
     roles: [api-backend]                 # api's role when acting as a client (egress ACL side)
   mongodb:
-    at: beta
-    addr: 127.0.0.1:27017
+    at: [beta]
+    upstream: 127.0.0.1:27017
+    exposed_at: 27017/tcp
     groups: [db]
     # no roles — mongodb doesn't initiate Florete connections
   kafka:
-    at: beta
-    addr: 127.0.0.1:9092
+    at: [beta]
+    upstream: 127.0.0.1:9092
+    exposed_at: 9092/tcp
     groups: [brokers]
   alpha/ssh:                          # node-scoped: service/alpha/ssh — node and scope read off the key
-    addr: 0.0.0.0:22                  # also reachable directly for emergency admin access
+    upstream: 127.0.0.1:22           # flor dials loopback; sshd binds 0.0.0.0 for emergency admin access
+    exposed_at: 22/tcp
     groups: [admin]
 ```
 
 Two conventions in this example:
 
-- **`addr` binds 127.0.0.1** for all services reached exclusively through Florete. This is the whole point of publishing them via flor — the service itself must not be Internet-facing. SSH is the standard exception: it binds `0.0.0.0` so that the emergency access path (see [Safety net](../distribution-and-reload#safety-net-server-nodes)) survives a bad Florete rollout.
+- **`upstream` is on 127.0.0.1** for all services reached exclusively through Florete. This is the whole point of publishing them via flor — the service itself must not be Internet-facing. SSH is the standard exception: it binds `0.0.0.0` so that the emergency access path (see [Safety net](../distribution-and-reload#safety-net-server-nodes)) survives a bad Florete rollout.
 - **`socks5_proxy`** is intentionally direction-neutral. From the service's perspective it's an outbound proxy; from flor's perspective it's an inbound interface. Neutral naming sidesteps the PoV flip that would otherwise confuse operators reading this file.
 
-There is no `protocol` field in C0/C1: flor is a pure L4 TCP forwarder, so whether the payload is gRPC, HTTP, or plain TCP is opaque to it. L7-aware features are a deliberate future addition; until then, operators can annotate with YAML comments if they want to remember what's running.
+Every service declares `exposed_at`, the default port at which clients dial its derived hostnames and aliases, and may list `aliases`, the hostnames its application already has; an alias with its own port answers at that port instead. A rete-scoped service lists in `at:` the nodes that serve it, always as a non-empty list. Its `upstream` is an IP literal or ordinary DNS hostname with a required port, and `upstream_timeout` optionally overrides the positive finite `10s` deadline shared by resolution and every address attempt. [IP Integration](/docs/implementation/c0-tended-tunnels/ip-integration) designs the names, ports, placement and upstream connection, and [Identity & Naming](../identity#names) the scope.
+
+There is no application-protocol field: flor is a pure L4 forwarder, so whether the payload is gRPC, HTTP, or plain TCP is opaque to it, and `exposed_at`'s `/tcp` names the transport, never what runs over it. L7-aware features are a deliberate future addition; until then, operators can annotate with YAML comments if they want to remember what's running.
 
 A service is simultaneously a **target** (its `groups` govern who may reach it) and, optionally, a **principal** (its `roles` govern what it may call). Services without `roles` only accept connections; they never initiate.
 

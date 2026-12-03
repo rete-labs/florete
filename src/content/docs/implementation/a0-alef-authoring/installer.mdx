@@ -30,8 +30,8 @@ Without `gh`, `sha256sum -c` against the release's `SHA256SUMS` checks integrity
 **A scope runs once it is activated.** Activation writes the systemd unit if needed, then enables and starts the scope's instance:
 
 ```bash
-flor activate gw.flor.demo      # enable and start flor@gw.flor.demo, now and at every boot
-flor deactivate gw.flor.demo    # stop and disable it
+flor activate gw.acme.example   # enable and start flor@gw.acme.example, now and at every boot
+flor deactivate gw.acme.example # stop and disable it
 ```
 
 `flor activate` refuses a scope with no scope root. It says whether it changed the unit, and whether a running scope needs a restart to take the change. On a host where the user's processes stop at logout, it prints the `loginctl enable-linger` line that keeps the scope running, which a server needs. Everything else about a running scope is systemd's: `systemctl --user status`, `stop`, `start` and `restart` on `flor@<scope>`, and `journalctl --user-unit flor@<scope>` for its logs.

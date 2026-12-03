@@ -6,7 +6,7 @@ title: "0006: Implement mTLS in QuicEndpoint"
 
 Accepted
 
-**Amended by [ADR-0007: Decouple Naming, Identity, and Routing](/docs/implementation/adr/0007-decouple-naming-identity-routing)** (naming/SNI mechanism only). The mTLS design below — SAN as the authoritative gate, the custom verifiers, the peer-identity type-state split, publish/accept, per-call `ClientConfig` — stands. What ADR-0007 supersedes: SNI is an internal routing hint the server resolves by **registry lookup, not `dns::parse`**; name→identity resolution is **contextual** (a trust domain now, a Name Service later); trust domains **may be dotted**; and `dns::format` / `dns::parse` become `render` / `resolve` on a services-only `ServiceHostname`, while `connect` takes a validated `Targetable`. Amended passages below are flagged inline.
+**Amended by [ADR-0007: Decouple Naming, Identity, and Routing](/docs/implementation/adr/0007-decouple-naming-identity-routing)** (naming/SNI mechanism only). The mTLS design below — SAN as the authoritative gate, the custom verifiers, the peer-identity type-state split, publish/accept, per-call `ClientConfig` — stands. What ADR-0007 supersedes: SNI is an internal routing hint the server resolves by **registry lookup, not `dns::parse`**; name→identity resolution uses the vertex's **compiled names table** (a Name Service beyond C0); trust domains have **two or more labels**; `dns::format` / `dns::parse` give way to `render` on a services-only `ServiceHostname` and lookup in that table, while `connect` takes a validated `Targetable`. Amended passages below are flagged inline.
 
 ## Context
 
@@ -34,7 +34,7 @@ This is the same role SNI plays in service-mesh sidecars (Istio, Linkerd-with-SP
 
 ### SNI carries the Florete convenience DNS name
 
-> **Amended by [ADR-0007](/docs/implementation/adr/0007-decouple-naming-identity-routing).** SNI is now an internal routing hint the server resolves by **registry lookup** (keyed by a kind-and-scope-marked label derived from the target, unrelated to the hostname), never by `dns::parse` — so the kind a vertex name would otherwise lose is preserved, and the wire label may later become opaque. The convenience-name *shape* below still holds for services as `ServiceHostname`'s `render` output, but it is only the *user-facing* name (resolved with context), and never the wire SNI; the trust domain may be dotted. The `dns::format` / `dns::parse` helpers named below are replaced by `render` / `resolve` on `ServiceHostname`, and `connect` takes a `Targetable`.
+> **Amended by [ADR-0007](/docs/implementation/adr/0007-decouple-naming-identity-routing).** SNI is now an internal routing hint the server resolves by **registry lookup** (keyed by a kind-and-scope-marked label derived from the target, unrelated to the hostname), never by `dns::parse` — so the kind a vertex name would otherwise lose is preserved, and the wire label may later become opaque. The convenience-name *shape* below still holds for services as `ServiceHostname`'s `render` output, but it is only the *user-facing* name, resolved through the compiled names table, and never the wire SNI; the trust domain has two or more labels. `ServiceHostname` only renders: the `dns::format` / `dns::parse` helpers named below are gone, and `connect` takes a `Targetable`.
 
 The SNI string is the **`.rete` convenience DNS name** derived from the target's SPIFFE ID:
 
@@ -63,7 +63,7 @@ QuicConnector::connect(&self, caller: &X509Svid, target: &SpiffeId)
     -> Result<QuicConnection, Report<Error>>;
 ```
 
-Internally, `connect` calls `Resolver::resolve(target) -> SocketAddr` to find where to dial, derives the SNI via `sni_for(target)` (see [ADR-0007](/docs/implementation/adr/0007-decouple-naming-identity-routing); `target` is a `Targetable`), builds a per-call rustls `ClientConfig` with the caller SVID and a `SpiffeServerVerifier` parameterised by the expected target, and dials.
+Internally, `connect` obtains the target's ordered dial candidates from `Resolver`, starts at the candidate that last worked or the first, and tries each once in circular order. For each it derives the SNI via `sni_for(target)` (see [ADR-0007](/docs/implementation/adr/0007-decouple-naming-identity-routing); `target` is a `Targetable`), builds a per-call rustls `ClientConfig` with the caller SVID and a `SpiffeServerVerifier` parameterised by the expected target, and dials. An unreachable candidate, one that gives no definitive answer, or one that cannot prove the expected target identity moves to the next candidate. The target's rejection of the caller's authentication is terminal and is not retried at another instance.
 
 ### Each consumer owns its own SVID
 
@@ -118,9 +118,9 @@ The internal type is mockable via mockall like today; the public type is also mo
 - `SpiffeClientCertVerifier` — validates the inbound peer cert chain against the rete's `X509Bundle` (using `webpki` directly or `WebPkiClientVerifier` if it composes cleanly). The leaf's URI SAN is what authenticates the peer; surfaced to the acceptor via `peer_identity()` and returned as the `SpiffeId` in `accept`.
 - `SpiffeServerVerifier` — validates the outbound peer cert chain against the bundle, then verifies the leaf's URI SAN equals the *expected target* `SpiffeId` passed to `connect`. SAN match is the gate; SNI is not consulted.
 
-### Resolver maps identity to address
+### Resolver maps identity to ordered dial candidates
 
-`Resolver::resolve(&self, target: &SpiffeId) -> Result<SocketAddr>`. Pure identity-to-address discovery; no name strings. The existing `UdpResolver` is rekeyed from `String` to `SpiffeId`. `AddrMap` (which feeds `UdpResolver` through `TransportDeps`) gains the type change accordingly.
+`Resolver` resolves a target `SpiffeId` to its ordered dial candidates rather than one `SocketAddr`. In C0, every `links` member whose `peer` is the target contributes one candidate in member order, preserving the service's declared `at:` order. The connector remembers the candidate that last worked in memory and walks the candidates as described above.
 
 ### The trust bundle flows through `TransportDeps`
 
@@ -133,10 +133,10 @@ There is no `WorkloadCredentials` struct. The earlier draft of ADR-0005 introduc
 The landed `Socks5Inbound` (in `src/northbound/inbound/socks5.rs`) is the C0 inbound. To wire identity:
 
 - `Socks5Inbound::new(listen_addr, connector, caller: X509Svid)` — adds the caller SVID. The SOCKS5 port serves exactly one principal (matches Florete's "per-service SOCKS5 proxy" design from identity.mdx).
-- `handle_socks5` parses the SOCKS5 target host (e.g. `api.alpha.flor.demo.rete`) via `dns::parse(host) -> SpiffeId` instead of forwarding it as a raw string, then calls `connector.connect(&self.caller_svid, &target_spiffe).await`.
-- IP-form SOCKS5 targets stay rejected (today already returns `AddressTypeNotSupported`); only `.rete` domain targets are translated.
+- `handle_socks5` accepts a domain-name target and reads both its hostname and port. It normalises the hostname as [IP Integration](/docs/implementation/c0-tended-tunnels/ip-integration) specifies — ASCII case-insensitively, dropping one trailing dot — and looks up the `(hostname, port)` pair in the vertex's compiled names table. An exact row supplies the service identity. It then calls `connector.connect` with the caller SVID and that identity as a validated `Targetable`.
+- IP-form targets stay rejected with `AddressTypeNotSupported`. The lookup accepts every name present in the table: built-in `<td>.rete` names, names under declared suffixes, and operator-declared aliases. There is no `dns::parse` or hostname-to-identity string transform. Unknown names, wrong ports and access refusals follow IP Integration's outcome mapping.
 
-The `QuicBackend` test trait in `socks5.rs` is updated in lockstep: `open_stream(target: &SpiffeId)` instead of `&str`, and test backends construct fixture SpiffeIds with `build_id_*` from `core::identity`.
+The `QuicBackend` test trait follows the transport API: `open_stream(target: &Targetable)`, with fixtures constructing service targets through the existing SPIFFE helpers. Coverage includes an operator-declared alias and mixed-case input with a trailing dot, so the table-lookup path cannot regress into `.rete`-only parsing.
 
 ## Rationale
 
@@ -150,11 +150,11 @@ But SNI, as a routing input, **is not authenticated**. An attacker can put any s
 
 Three options for what string the connector puts in SNI:
 
-1. **Raw SPIFFE URI** (`spiffe://demo.flor/service/api`). Cleanest semantically. rustls's `pki_types::ServerName` enforces DNS-name validity by default in 0.23, which likely rejects this. Workarounds (custom `ServerName` variant, lower-level quinn integration) are fragile.
+1. **Raw SPIFFE URI** (`spiffe://acme.example/service/api`). Cleanest semantically. rustls's `pki_types::ServerName` enforces DNS-name validity by default in 0.23, which likely rejects this. Workarounds (custom `ServerName` variant, lower-level quinn integration) are fragile.
 
 2. **Opaque DNS-shaped encoding** (e.g. base32 of the URI + `.flor.local`). Always accepted by rustls. Ugly, opaque to humans, requires an encode/decode pair invented just for us.
 
-3. **DNS-form convenience name** (`api.demo.flor.rete`). Always accepted by rustls (DNS-valid label structure). Human-readable. Reuses the `.rete` namespace already defined by Florete identity ([identity.mdx > Convenience Hostname](/docs/implementation/c0-tended-tunnels/mgmt-plane/identity)). **Accepted.**
+3. **DNS-form convenience name** (`api.acme.example.rete`). Always accepted by rustls (DNS-valid label structure). Human-readable. Reuses the `.rete` namespace already defined by Florete identity ([identity.mdx > Convenience Hostname](/docs/implementation/c0-tended-tunnels/mgmt-plane/identity)). **Accepted.**
 
 Option 3 matches **Istio's observed practice** — Istio sidecars put DNS-form hostnames (K8s service DNS names) in SNI, with SPIFFE URIs in cert SAN[^istio-sni]. The DNS form is *the* routing label in service-mesh practice; we just use Florete's DNS namespace (`.rete`) instead of Kubernetes'.
 
@@ -162,13 +162,13 @@ Option 3 matches **Istio's observed practice** — Istio sidecars put DNS-form h
 
 We considered three approaches to disambiguating `service` and `vertex` in DNS:
 
-1. **K8s-style infix** (`api.alpha.svc.flor.demo.rete` vs `api.alpha.vrt.flor.demo.rete`). Unambiguous. Adds boilerplate to every user-typed `.rete` name; people grumble about this in K8s already.
+1. **K8s-style infix** (`api.alpha.svc.acme.example.rete` vs `api.alpha.vrt.acme.example.rete`). Unambiguous. Adds boilerplate to every user-typed `.rete` name; people grumble about this in K8s already.
 2. **Different TLDs** (`.rete` for service, `.vrt.rete` for vertex). Even uglier; introduces two namespaces.
 3. **Shared namespace + validator** — compiler/validator enforces non-collision between service and vertex names on the same node. **Accepted.**
 
 The argument for shared namespace: a vertex *is* a service from the dial-by-name perspective — same mTLS endpoint shape, same routing role. SPIFFE URIs already encode the kind; we don't need to repeat it in DNS. Users only ever dial services in practice (vertices are infrastructure-internal, not user-facing). identity.mdx already forbids node↔service name collisions; extending that to forbid service↔vertex collisions per-node is a one-line validator rule.
 
-The disambiguation when both forms exist is via the SPIFFE URI in cert SAN, not via DNS. If you dial `api.alpha.flor.demo.rete` and the validator allowed both a service `api` and a vertex `api` on alpha, both would resolve to the same SPIFFE-URI ambiguity — that's the validator's job to prevent. We don't paper over a config error with a DNS infix.
+The disambiguation when both forms exist is via the SPIFFE URI in cert SAN, not via DNS. If you dial `api.alpha.acme.example.rete` and the validator allowed both a service `api` and a vertex `api` on alpha, both would resolve to the same SPIFFE-URI ambiguity — that's the validator's job to prevent. We don't paper over a config error with a DNS infix.
 
 Forward-compat for namespaces (à la K8s `default`): `dns::format` and `dns::parse` are the localised change. If Florete grows namespaces, both helpers update together; SNI and user-facing DNS stay aligned.
 

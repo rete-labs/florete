@@ -15,6 +15,10 @@ Functions should have single purpose and clean verb-based name. It is bad if a f
 
 Unit tests should be written in a way to treat code under test as white-box, not black-box. This means unit tests should explicitly test private APIs, not only public APIs. This is especially true for high-level public APIs - it is often infeasible to cover all the internal branches via high-level tests.
 
+### Test Data
+
+Tests of every kind name their rete `acme.test`: unit and integration tests, the conformance and regression suites and their fixtures, and any rete a test run creates and discards. The names under it follow: `gitlab.acme.test` for an alias, `corp.acme.test` for a hostname suffix. A test that needs a second rete names it under `.test` too. RFC 2606 reserves `.test` for testing, so no real domain appears in a test. The docs use `acme.example`, which it reserves for documentation, so a fixture never reads as a docs example.
+
 ### Error Handling (Rust)
 
 A module's `Error` type is part of its public API: callers will match on it, log it, and propagate it. Expose only as many variants as callers actually have a reason to handle differently.
@@ -38,7 +42,7 @@ A `Report`'s two formats are not interchangeable, and picking by habit produces 
 - **Expected negative outcomes get one line — `{e}`.** Rejected user input, an unresolvable name, an unsupported request. Nothing is broken; the code is doing its job. `Display` prints the top context and no source locations. These are typically DEBUG.
 
 ```rust
-// Expected: the user asked for a host that isn't a .rete name.
+// Expected: the user asked for a name the vertex doesn't hold.
 tracing::debug!(target: LOG_TARGET, "Target unresolvable: {e}");
 
 // Fault: the config we were told to load isn't there.

@@ -5,7 +5,7 @@ description: Management-node config distribution service for C0
 
 ## Role
 
-The **coordinator** is the rete infrastructure service that holds the most recently-published compiled tree and serves each node its own artifact set on demand. It runs on a designated **management node** (conventionally `mgmt01`) and is reached only over Florete — there is no public endpoint.
+The **coordinator** is the rete infrastructure service that holds the most recently-published compiled tree and serves each node its own artifact set on demand. C0 runs exactly one coordinator, as one process on one designated **management node** (conventionally `mgmt01`), and it is reached only over Florete — there is no public endpoint. Both reserved services name that same single node in `at:`; multiple management nodes await the Coordinator HA design in [Open Follow-ups](../#open-follow-ups).
 
 The workload is named `coordinator` and its executable `flor-coordinator`. It is built and released together with `flor`, `flor-vertex` and `rete` under one release version ([ADR-0016](/docs/implementation/adr/0016-restructure-for-two-line-development)); every install carries the whole set, so where the coordinator *service* runs is a config fact, settled by `services.yaml`, never a re-install. C0's coordinator is the degenerate, store-and-serve form of the Coordinator sketched for B1 — see [B1 · Coordinator](/docs/implementation/b1-cloud-control/coordinator) for where this grows a dynamic control plane; in C0 it does nothing but persist the operator-signed tree and hand out per-node slices of it.
 
@@ -17,12 +17,14 @@ It's declared in `services.yaml` as **two separate services** — one for reads 
 # services.yaml — rete infrastructure
 services:
   coordinator:                    # read-only: serves compiled artifacts to nodes
-    at: mgmt01
-    addr: 127.0.0.1:9000
+    at: [mgmt01]
+    upstream: 127.0.0.1:9000
+    exposed_at: 80/tcp            # plain HTTP, so a URL names no port
     groups: [coordinator-sync]    # reserved group; read-access for `node` role
   coordinator-publisher:          # write: accepts new compiled trees from `rete`
-    at: mgmt01
-    addr: 127.0.0.1:9001          # same process as coordinator, different port+endpoint
+    at: [mgmt01]
+    upstream: 127.0.0.1:9001      # same process as coordinator, different port+endpoint
+    exposed_at: 80/tcp
     groups: [coordinator-publish] # reserved group; write-access for `operator` role
   # ... workload services
 
@@ -67,10 +69,10 @@ This split doesn't give per-node isolation of *reads* — every `node` principal
 {
   "artifacts": [
     { "schema_version": "1.0", "plane": "mgmt", "version": 42,
-      "workload": "spiffe://flor.demo/workload/alpha/agent",
+      "workload": "spiffe://acme.example/workload/alpha/agent",
       "generated_at": "…", "payload": { … }, "signature": { … } },
     { "schema_version": "1.0", "plane": "mgmt", "version": 42,
-      "workload": "spiffe://flor.demo/workload/alpha/hop",
+      "workload": "spiffe://acme.example/workload/alpha/hop",
       "generated_at": "…", "payload": { … }, "signature": { … } }
   ]
 }
@@ -147,7 +149,7 @@ Its **payload is deliberately near-empty**:
   "schema_version": "1.0",
   "plane": "mgmt",
   "version": 42,
-  "workload": "spiffe://flor.demo/workload/mgmt01/coordinator",
+  "workload": "spiffe://acme.example/workload/mgmt01/coordinator",
   "generated_at": "2026-04-20T12:00:00Z",
   "payload": {
     "schema_version": "1.0",
@@ -163,7 +165,7 @@ Its **payload is deliberately near-empty**:
 }
 ```
 
-`listen.sync` / `listen.publish` — named for the roles, matching the group names — are projected from the two reserved services' `addr` fields: the same values the compiler writes into mgmt01's vertex payload as the outbound `tcp` `upstream` entries for `service/coordinator` and `service/coordinator-publisher`. This is the established projection pattern ([ADR-0010](/docs/implementation/adr/0010-compiled-artifact-object-model), like `agent.json`'s `inbounds`): duplication compiler-guaranteed consistent, so neither process reads the other's payload.
+`listen.sync` / `listen.publish` — named for the roles, matching the group names — are projected from the two reserved services' `upstream` fields: the same values the compiler writes into mgmt01's vertex payload as the outbound `tcp` `upstream` entries for `service/coordinator` and `service/coordinator-publisher`. This is the established projection pattern ([ADR-0010](/docs/implementation/adr/0010-compiled-artifact-object-model), like `agent.json`'s `inbounds`): duplication compiler-guaranteed consistent, so neither process reads the other's payload.
 
 **Two principals, one workload.** The supervision-inventory `name` is `coordinator`, naming the workload `workload/<node>/coordinator` its artifact is addressed to. That it matches the service principal `service/coordinator` means nothing: names of different kinds may coincide, and the coordinator's workload owns both service principals ([Identity](../identity#decision-log), ID-C0-11, ID-C0-03). `coordinator-publisher` exists only as a principal in the vertex payload: no artifact, no supervision entry. The one process binds both loopback addresses.
 
@@ -171,7 +173,7 @@ Its **payload is deliberately near-empty**:
 
 **What is deliberately absent**, each by an existing rule: filesystem paths (the store location is node-derivable — spawn-injected `FLORWL_STATE_DIR`); identity material (the coordinator is a target-only workload: flor terminates mTLS and delivers plain loopback TCP, so the process holds no keys); trust/signer blocks (the agent is the sole signature verifier, and publish authorization is RBAC at the vertex, not L7); a node list (derived from the published tree itself); limits and timeouts (hardcoded in C0 — a future knob is a payload minor bump, never an envelope change).
 
-**There is no operator-authored coordinator config.** The coordinator's YAML source *is* the normal rete YAMLs: the reserved `services.yaml` entries carry all operator intent it consumes (`at:`, the two `addr`s). No `coordinator.yaml` exists. Two lines keep this stable through B1: **process config vs. served data** — `coordinator.json` configures the process (where to listen); the published tree is *data*, arriving via `POST /publish`, and B1's rete-wide bounds-and-objectives artifact ([B1 · Coordinator](/docs/implementation/b1-cloud-control/coordinator#facade-vs-consumed-model--and-the-three-artifact-flows)) is also data input through publish machinery, not config growth. And if a real knob ever appears (retention count, watch timeout), it needs a facade home — but that home is the **general, still-undesigned question** of how an operator authors a managed workload's config, of which `coordinator.json` is the degenerate first instance ([Open Follow-ups](../#open-follow-ups)); C0 projects nothing beyond `listen`, and this page reserves no general facility.
+**There is no operator-authored coordinator config.** The coordinator's YAML source *is* the normal rete YAMLs: the reserved `services.yaml` entries carry all operator intent it consumes (`at:`, the two `upstream`s). No `coordinator.yaml` exists. Two lines keep this stable through B1: **process config vs. served data** — `coordinator.json` configures the process (where to listen); the published tree is *data*, arriving via `POST /publish`, and B1's rete-wide bounds-and-objectives artifact ([B1 · Coordinator](/docs/implementation/b1-cloud-control/coordinator#facade-vs-consumed-model--and-the-three-artifact-flows)) is also data input through publish machinery, not config growth. And if a real knob ever appears (retention count, watch timeout), it needs a facade home — but that home is the **general, still-undesigned question** of how an operator authors a managed workload's config, of which `coordinator.json` is the degenerate first instance ([Open Follow-ups](../#open-follow-ups)); C0 projects nothing beyond `listen`, and this page reserves no general facility.
 
 ## Run story
 

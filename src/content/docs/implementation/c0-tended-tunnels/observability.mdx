@@ -60,7 +60,7 @@ tracing::warn!(
 );
 ```
 
-the key is `(verifier.rs:212, "spiffe://acme.rete/user/mallory")`: at most one line per window (order of ten seconds) for *that* line of code about *that* initiator, then suppression with a count flushed at window end (`suppressed 412 similar`). Keying per callsite keeps one flooding site from muting unrelated ones; adding the field means a legitimate denial for `user/alice` still appears while `user/mallory` floods.
+the key is `(verifier.rs:212, "spiffe://acme.example/user/mallory")`: at most one line per window (order of ten seconds) for *that* line of code about *that* initiator, then suppression with a count flushed at window end (`suppressed 412 similar`). Keying per callsite keeps one flooding site from muting unrelated ones; adding the field means a legitimate denial for `user/alice` still appears while `user/mallory` floods.
 
 **`initiator` is this family's choice, not the rule.** Which field joins the callsite is per event family, resolved by a documented precedence in the Layer — `initiator` where the event has one, else `reason`, else the callsite alone. A handshake failure has no authenticated identity to key on, so it keys on `reason`; the closed enum keeps it bounded just as an identity would.
 
@@ -147,8 +147,8 @@ The starter set — normative for naming style, deliberately small, grown by nee
 | `flor_vertex_handshake_failures_total` | `reason` (closed set from the TLS/QUIC error taxonomy, e.g. `untrusted`, `name_mismatch`, `expired`, `timeout`) | unauthenticated access |
 | `flor_vertex_acl_denials_total` | `initiator`, `acl` (`ingress`/`egress`) | unauthorized access |
 | `flor_vertex_connections_opened_total` | `initiator`, `target` | activity baseline, churn |
-| `flor_vertex_connections_closed_total` | `initiator`, `target`, `cause` (`drain`/`remote`/`error`/`timeout`) | connectivity loss |
-| `flor_vertex_connect_failures_total` | `target`, `reason` | connectivity loss (outbound) |
+| `flor_vertex_connections_closed_total` | `initiator`, `target`, `cause` (`drain`/`remote`/`error`/`timeout`/`upstream_lost`) | connectivity loss |
+| `flor_vertex_connect_failures_total` | `target`, `reason` (`unreachable`/`not_allowed`/`refused`/`resolve_failed`) | connectivity loss (outbound) |
 | `flor_vertex_bytes_total` | `initiator`, `target`, `dir` (`to_target`/`from_target`) | slowdown, via rates across snapshots |
 | `flor_agent_workload_restarts_total` | `workload`, `cause` (`crash`/`sync`) | crashes vs. config-driven restarts |
 | `flor_agent_sync_total` | `result` (`unchanged`/`applied`/`failed`) | mgmt-path connectivity |
@@ -343,7 +343,9 @@ Under concurrency that is the difference between a readable log and an unreadabl
 
 In practice: flood-prone events (handshake failures, ACL denials, connect failures, resolve failures) become `tracing::` events with fields, because the [flood-safe Layer](#the-flood-safe-layer) keys on callsite and `initiator` and cannot do either through the bridge. New code — the agent and coordinator — uses `tracing::` throughout; there is no reason to add new `log::` call sites once the facade has moved. Existing non-flood-prone `log::` calls stay as they are and keep working.
 
-**Fields, not interpolation, for anything that is data.** `tracing::debug!(target = %target, reason = "not_rete_name", "Target unresolvable")` renders like the interpolated version today and is machine-actionable later; `log::debug!("Cannot resolve target '{target}'")` is a string forever. The message stays a short, stable phrase with no interpolated values — that is what keeps it both greppable and matchable by callsite.
+**Fields, not interpolation, for anything that is data.** `tracing::debug!(target = %target, reason = "unknown_name", "Target unresolvable")` renders like the interpolated version today and is machine-actionable later; `log::debug!("Cannot resolve target '{target}'")` is a string forever. The message stays a short, stable phrase with no interpolated values — that is what keeps it both greppable and matchable by callsite.
+
+Resolve and request-refusal events use `reason` = `unknown_name` or `unsupported_address`; an unclaimed port has the same `unknown_name` event because no exact name-and-port row exists. Upstream connect events use `refused`, `unreachable` or `resolve_failed`; a target access refusal remains an ACL event with its `acl` field, and an established upstream loss is `upstream_lost`. These values match the fixed outcome reasons in [IP Integration](../ip-integration).
 
 ## Identity in observability data
 

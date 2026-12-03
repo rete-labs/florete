@@ -60,13 +60,17 @@ At the moment we also enabled [Mermaid](https://www.fumadocs.dev/docs/markdown/m
 
 Do not hard-wrap prose: one paragraph is one line. Editors soft-wrap at whatever width the reader is using, and embedded newlines make that view ragged and every later diff noisier than the edit it carries. Fixed-width blocks are the exception and belong inside a fence — use ```` ```log ```` where blank lines carry grouping, since a bare fence renders condensed. Keep their lines within 100 characters, the most a code block shows without scrolling on a modern dev laptop.
 
+<Callout title="Use topic branch">
+Make sure to create a [topic branch](../git-workflow/#topic-branches) for your changes!
+</Callout>
+
 ### Style
 
 No emoji. Use bullet lists and emphasis sparingly — reach for them when a list is genuinely a list, not to break up prose that reads fine as prose. Keep your own voice: a page in your words beats a smoother one in nobody's.
 
-<Callout title="Use topic branch">
-Make sure to create a [topic branch](../git-workflow/#topic-branches) for your changes!
-</Callout>
+### Examples
+
+Use `acme.example` for examples in the docs, since RFC 2606 reserves `.example` for documentation, and the names around it follow: `gitlab.acme.example` for an application's own name, `corp.acme.example` for the domain where its internal applications live, `jira.acme.local` for a legacy intranet name, and `dev.acme.example` for a second rete of the same org, such as its development one.
 
 ### Creating Single Doc
 

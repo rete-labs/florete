@@ -3,7 +3,7 @@ title: Identity & Naming
 description: Principals, names, and the identity store in C0
 ---
 
-This page is C0's identity model: what names every entity in a rete, what proves a name, how that proof is issued, checked, rotated and revoked, and the store that keeps it on every node and on the operator's machine. If you author a rete, [Principals](#principals) and [Names](#names) are yours. If you build a component that reads or writes identity material, start at [The identity store](#the-identity-store). If you are changing the design, start at the [Shape](#shape) and the [Decision Log](#decision-log).
+This page is C0's identity model: what names every entity in a rete, what proves a name, how that proof is issued, checked, rotated and revoked, and the store that keeps it on every node and on the operator's machine. If you author a rete, [Principals](#principals) and [Names](#names) are yours, and the hostnames IP applications dial are [IP Integration](/docs/implementation/c0-tended-tunnels/ip-integration)'s. If you build a component that reads or writes identity material, start at [The identity store](#the-identity-store). If you are changing the design, start at the [Shape](#shape) and the [Decision Log](#decision-log).
 
 ## Shape
 
@@ -45,8 +45,7 @@ This page is C0's identity model: what names every entity in a rete, what proves
 
   names       canonical   spiffe://<td>/<kind>/[<node>/]<name>
               short       <name>, or <node>/<name> when node-scoped
-              hostname    <service>.[<node>.]<td>.rete — services only,
-                          resolved against the caller's trust domain
+              hostnames   services only: the names IP applications dial
               workloads   the supervisor is workload/<node>/agent
                           a vertex's workload takes the vertex's name
 
@@ -117,7 +116,10 @@ This page is C0's identity model: what names every entity in a rete, what proves
   syntax          every name is lowercase
                   a targetable kind's name is one DNS label: letters,
                   digits, hyphen, 1–63 octets
-                  the trust domain is DNS labels joined by dots
+                  the trust domain is two or more DNS labels joined by
+                  dots, recommended the domain its operator owns
+                  no node is named after the first label of a trust
+                  domain one label below its rete's
                   every rendered name fits 253 octets
                   every other name keeps the SPIFFE charset
                   any segment is filename-compatible on any OS
@@ -224,17 +226,19 @@ spiffe://<td>/management-plane/<signer>
 spiffe://<td>/control-plane/<signer>
 ```
 
-In the rete `flor.demo`:
+In the rete `acme.example`:
 
-- `spiffe://flor.demo/user/alice` — a person.
-- `spiffe://flor.demo/service/api` — a service reachable across the rete.
-- `spiffe://flor.demo/service/alpha/ssh` — SSH on node `alpha`.
-- `spiffe://flor.demo/node/alpha` — node `alpha` as a member of the rete.
-- `spiffe://flor.demo/vertex/alpha/hop` — `alpha`'s vertex named `hop`.
-- `spiffe://flor.demo/workload/alpha/agent` — `alpha`'s supervisor.
-- `spiffe://flor.demo/workload/alpha/hop` — the process running `alpha`'s `hop` vertex, which takes the vertex's name.
-- `spiffe://flor.demo/management-plane/mgmt-signer` — the rete's mgmt signer.
-- `spiffe://flor.demo/control-plane/ctrl-signer` — the rete's ctrl signer.
+- `spiffe://acme.example/user/alice` — a person.
+- `spiffe://acme.example/service/api` — a service reachable across the rete.
+- `spiffe://acme.example/service/alpha/ssh` — SSH on node `alpha`.
+- `spiffe://acme.example/node/alpha` — node `alpha` as a member of the rete.
+- `spiffe://acme.example/vertex/alpha/hop` — `alpha`'s vertex named `hop`.
+- `spiffe://acme.example/workload/alpha/agent` — `alpha`'s supervisor.
+- `spiffe://acme.example/workload/alpha/hop` — the process running `alpha`'s `hop` vertex, which takes the vertex's name.
+- `spiffe://acme.example/management-plane/mgmt-signer` — the rete's mgmt signer.
+- `spiffe://acme.example/control-plane/ctrl-signer` — the rete's ctrl signer.
+
+The trust domain is the rete's name for good ([ID-C0-29](#decision-log)), so it should be one no other rete picks: the domain the operator owns, the apex for an org's one rete, or a label below it for each rete where the org plans several. It has two or more labels, which `rete init` and the validator check; that the operator owns it is never checked. An org's retes nest only under its own domain, and no node is named after the first label of a rete nested one label below: beside a rete `dev.acme.example`, the rete `acme.example` has no node `dev`, whose services would share names with that rete's. Where the rete's applications live is a matter for its hostname suffixes ([IP Integration](/docs/implementation/c0-tended-tunnels/ip-integration)).
 
 The **short form** of a name is its path below the kind: `<name>` for a rete-scoped kind, `<node>/<name>` for a node-scoped one — `alpha/ssh` for `service/alpha/ssh`. It is how the YAML declares a node-scoped name and how anything outside that node refers to it; within its node a bare name is enough. [Source Layout](../source-layout) shows it in the facade.
 
@@ -248,30 +252,27 @@ Entities and workloads stay distinct. A node, a vertex or a service may be backe
 
 A name is unique within its kind and its scope — per rete for a rete-scoped kind, per node for a node-scoped one — which is its SPIFFE ID being unique, and nothing else is required. Names of different kinds may coincide: `workload/alpha/coordinator` beside `service/coordinator`, `workload/alpha/hop` beside `vertex/alpha/hop`, `user/backup` beside `service/backup`. Wherever a person reads a name — an access rule, an artifact, a log line — it is the full ID, where such pairs do not look alike. No kind word is reserved as a name, since a SPIFFE path is read by position.
 
+### Scope
+
+A name's scope is the rete or one node. A node-scoped name carries its node and belongs to it, and a rete-scoped name names no node. Every kind but the service has one scope, fixed by what it is: a vertex is always its node's, a user always the rete's.
+
+A service takes either scope, and its scope says what its identity is bound to. The host's own ssh is node-scoped: its identity names its node, so an ssh moved to another node is another identity. GitLab is rete-scoped: its identity names no node, so it moves, or runs on several nodes at once, under one identity. Which nodes serve a rete-scoped service is [IP Integration](/docs/implementation/c0-tended-tunnels/ip-integration)'s.
+
 ### Syntax
 
 - Every name is lowercase.
-- The name of a targetable kind — service, vertex, node, workload, the reserved ones included — is one DNS label: letters, digits and hyphens, 1 to 63 octets. So is every label of the trust domain, which may have several: `flor.demo`.
+- The name of a targetable kind — service, vertex, node, workload, the reserved ones included — is one DNS label: letters, digits and hyphens, 1 to 63 octets. So is every label of the trust domain, which has two or more: `acme.example`.
 - Every rendered name — a hostname, a wire label — fits 253 octets.
 - User and signer names keep the SPIFFE charset, dots and underscores included.
 - No segment that reaches a file name is an OS-reserved basename (`con`, `nul`, `com1`, …) or ends in a dot or a space.
 
-The DNS rules exist because the names reach DNS-shaped forms — the service hostname, which a legacy application's resolver and TLS stack must accept, and the transport's wire label. Holding the reserved kinds to them now means their names never change when those kinds gain a certificate. A node name being one label is also what lets `<node>.<td>` split at its first dot.
+The DNS rules exist because the names reach DNS-shaped forms — the service hostname, which a legacy application's resolver and TLS stack must accept, and the transport's wire label. Holding the reserved kinds to them now means their names never change when those kinds gain a certificate. A node name being one label also keeps a node-scoped hostname exactly one label longer than a rete-scoped one under the same suffix.
 
 Vertex names are the operator's choice; conventional names are conventions, and no rule fixes one. Every vertex is named in YAML, and nothing defaults its name; a node's only link vertex is named `hop` by convention.
 
 ### Service hostnames
 
-Services, and only services, have a `.rete` hostname — what an application dials when it names a service rather than an identity:
-
-```
-<service>.<td>.rete                   # rete-scoped   api.flor.demo.rete
-<service>.<node>.<td>.rete            # node-scoped   ssh.alpha.flor.demo.rete
-```
-
-The `service/` segment is elided. `.rete` is not registered in public DNS; it gives standard tools — `ssh`, `curl`, `psql` — a name to use without touching real DNS.
-
-**Resolution is contextual.** A hostname becomes an identity against the caller's own trust domain: strip `.rete`, strip the trust domain, and the residual label count gives the scope — one label rete-scoped, two node-scoped. The trust domain may therefore be dotted, as `flor.demo` is, with no short-name table to maintain ([ADR-0007](/docs/implementation/adr/0007-decouple-naming-identity-routing)).
+Services, and only services, have hostnames: the names an IP application dials when it names a service rather than an identity. A service answers under each of the rete's hostname suffixes, `<td>.rete` among them, and by the aliases its operator declares. [IP Integration](/docs/implementation/c0-tended-tunnels/ip-integration) designs them, and the ports they are reached at.
 
 A connection's target is a principal of a targetable kind. The legacy path reaches one through a service hostname; a native caller names one by its identity; one connect serves both. The label the transport puts on the wire is derived from the target and has no relation to the hostname ([ADR-0007](/docs/implementation/adr/0007-decouple-naming-identity-routing)).
 
@@ -471,15 +472,15 @@ The short form of a name is the SPIFFE path below the kind: `<name>`, or `<node>
 **ID-C0-11. Make a name unique within its kind and its scope, and add no other boundary.**
 A name is unique within its kind — per rete for a rete-scoped kind, per node for a node-scoped one — which is its SPIFFE ID being unique. Names of different kinds may coincide, node and service names included, and no kind word is reserved as a name. A further boundary stands only where some projection of a name would conflate two identities; the hostname, the wire label and the store key conflate none.
 *Because* a boundary no projection needs is a rule no code needs, and every place a person reads a name — access rules, artifacts, logs — shows the full SPIFFE ID, where `user/backup` and `service/backup` do not look alike.
-*Because* SPIFFE paths are positional, and a hostname's label count, read against the caller's trust domain, tells a rete-scoped name from a node-scoped one.
-*Rejected* uniqueness across every kind in the rete, which per-node vertex names already break; uniqueness across kinds within a scope, which forbids a workload named after its vertex; cross-kind uniqueness for clarity alone; keeping node and service names apart, which does nothing for the ambiguity that exists, a node label against a dotted trust domain, settled by context; reserving kind words as names.
+*Because* SPIFFE paths are positional, and a hostname's label count under its suffix tells a rete-scoped name from a node-scoped one.
+*Rejected* uniqueness across every kind in the rete, which per-node vertex names already break; uniqueness across kinds within a scope, which forbids a workload named after its vertex; cross-kind uniqueness for clarity alone; keeping node and service names apart, which does nothing for the ambiguity that exists, a node label against a suffix's own labels, settled by the longest suffix ([IPI-C0-01](/docs/implementation/c0-tended-tunnels/ip-integration#decision-log)); reserving kind words as names.
 
 **ID-C0-12. Lowercase every name, and hold a targetable kind's to one DNS label.**
-Every name is lowercase. The name of a targetable kind — service, vertex, node, workload, reserved ones included — is one DNS label of letters, digits and hyphens, 1 to 63 octets; the trust domain is such labels joined by dots; every rendered name fits 253 octets. User and signer names keep the SPIFFE charset. No segment that reaches a file name is an OS-reserved basename or ends in a dot or a space.
+Every name is lowercase. The name of a targetable kind — service, vertex, node, workload, reserved ones included — is one DNS label of letters, digits and hyphens, 1 to 63 octets; the trust domain is two or more such labels joined by dots ([ID-C0-35](#decision-log)); every rendered name fits 253 octets. User and signer names keep the SPIFFE charset. No segment that reaches a file name is an OS-reserved basename or ends in a dot or a space.
 *Because* the hostname is what a legacy application's resolver and TLS stack accept — an external constraint on services, their nodes and the trust domain — and the wire label carries the same names; DNS compares case-insensitively, so a lowercase label has one spelling.
 *Because* the store writes every segment of a stored identity into a path ([ID-C0-30](#decision-log)), and lowercase removes case-insensitive filesystems from the question without a second comparison.
 *Because* binding reserved kinds now keeps their names stable, a name change being what revocation costs ([ID-C0-25](#decision-log)).
-*Accepting* that a user name with upper case is refused, that the trust domain loses `_`, and that the validator checks rendered length. A node name, being one label, makes `<node>.<rete>` split at its first dot.
+*Accepting* that a user name with upper case is refused, that the trust domain loses `_`, and that the validator checks rendered length. A node name, being one label, keeps a node-scoped hostname one label longer than a rete-scoped one under the same suffix.
 *Revisit* the SPIFFE-charset part when the store's name encoding ([ID-C0-28](#decision-log)) lands.
 *Rejected* the rule only for kinds targetable today, which defers a rename; one rule for every kind, which constrains users and signers for no projection; encoding names into the wire label, which cannot hold for the hostname; case-insensitive uniqueness, two comparisons and names that look distinct yet cannot coexist.
 
@@ -490,17 +491,33 @@ A vertex's name is the operator's choice, given in YAML for every vertex; nothin
 *Because* a vertex is named for the scope of its layer — `rete` and `interrete` for the mesh layers — and a link vertex's scope is one hop between nodes, on any medium and at any reachability; `hop` is short in a log identifier, `flor-hop`.
 *Rejected* defaulting the name to the type, which renames a vertex when its transport changes, or to the kind, which mesh's two layers leave ambiguous; `link`, the kind; `public`, a reachability a laptop behind NAT does not have; `link-vertex`, which repeats the kind every rendering carries; `underlay`, longer; `wire`, odd over radio.
 
-**ID-C0-14. Give services, and only services, a `.rete` hostname, resolved with context.**
-`<service>.<rete>.rete` or `<service>.<node>.<rete>.rete`, on a type of its own; `.rete` is not in public DNS. Resolution strips `.rete` and the caller's trust domain, and the residual label count gives the scope ([ADR-0007](/docs/implementation/adr/0007-decouple-naming-identity-routing)).
-*Because* services are what an application dials by name, and a hostname gives standard tools a name without touching real DNS.
-*Accepting* that `.rete` is unregistered, and that a registered alternative would reopen this.
-*Rejected* hostnames for other targetable kinds, a form nobody dials; parsing a hostname without context, which forbids dotted trust domains; `.rete.test` and a URI-only form, on ergonomics.
+**ID-C0-14.** *Superseded by [IPI-C0-01](/docs/implementation/c0-tended-tunnels/ip-integration#decision-log) and [IPI-C0-06](/docs/implementation/c0-tended-tunnels/ip-integration#decision-log).*
 
 **ID-C0-15. Make a connect target a principal of a targetable kind, apart from any hostname.**
 A connection's target is a principal of a kind that can be a target, carrying no hostname. Service and vertex are targetable; user and the signing kinds never are; node and workload are reserved, bound by the name rules already ([ID-C0-12](#decision-log)) and admitted as no target until they are — a node's certificate carries no `serverAuth`, and a workload is issued nothing. The legacy path resolves a service hostname to a target; a native caller names one by its identity; one connect serves both. The wire label is derived from the target, and the transport owns its form ([ADR-0007](/docs/implementation/adr/0007-decouple-naming-identity-routing)). The capability is *targetable*, the role *target*; *dialable* is not a term.
 *Because* what can be a target and what has a hostname change for different reasons — the first with native connections and new target kinds, the second only with how legacy applications name services — and a hostname unrelated to the wire label needs no remark that the two coincide.
 *Because* a capability and a role are different facts: a service that initiates is still targetable and is not the target of that flow.
 *Rejected* one notion carrying both meanings, which defers native connections into a second interface; checking targetability per call rather than when a target is formed; two connect entry points, which put the hostname codec inside the endpoint; admitting every TLS kind, which makes a user a target; naming the capability after the role, which is false wherever a value is held for anything but a flow's target; *dialable*, a second word for the same concept.
+
+**ID-C0-35. Recommend a trust domain its operator owns, refuse one of a single label, and name no node after a rete nested below.**
+The trust domain is recommended to be the domain the rete's operator owns: the apex for an org's one rete, or a label below it per rete where the org plans several. It is never chosen as the domain where the rete's applications live, which its hostname suffixes take. `rete init` and the validator refuse a single label, and ownership is never checked. An org's retes nest only under the domain it owns, and are run as one: no node of a rete is named after the first label of a trust domain one label below its own, as a node `dev` of `acme.example` would be beside the rete `dev.acme.example`.
+*Because* the operator's own domain is the one global registry an offline tool can lean on. The SPIFFE ID standard recommends a registered domain as the suffix, since colliding trust domains can never federate. The name is permanent (ID-C0-29), while where applications live moves.
+*Because* a single label is the commonest collision and the only one a rule catches without a list; a rule tightened after a rete is named would strand it; and two labels keep the built-in `<td>.rete` apart from a short suffix such as `acme.rete`.
+*Because* a node-scoped hostname puts the node's label right before the trust domain, so such a node's services would share names with the nested rete's rete-scoped services. Within one org the rule costs a node's name, and it keeps the built-in names unique on any host and across federation without marking scope in every name (IPI-C0-01).
+*Accepting* that the recommendation binds nobody: `acme.corp` passes. Also that nothing checks the node rule yet, and that a rete named under a domain nobody owns gets no such assurance.
+*Revisit* the node rule with a check in the validator, against the org's other trust domains listed in the rete's source.
+*Rejected*:
+- several trust domains in one rete, when a rete is one trust domain ([ADR-0008](/docs/implementation/adr/0008-name-rete-mesh-cluster));
+- a warning on a single label, which nobody can act on once the name is pinned;
+- requiring a public suffix, which refuses `acme.internal` and `acme.test` and needs a list kept current;
+- proving ownership by a DNS lookup, an online step in an offline tool;
+- the domain where the applications live, which ties the permanent name to the movable one.
+
+**ID-C0-36. Let a service's scope say what its identity is bound to.**
+A node-scoped service is its node's: its identity names the node, and a service moved to another node is a different identity. A rete-scoped service is the rete's: its identity names no node, so it moves, or runs on several nodes, under one identity.
+*Because* the scope is a fact about the identity, not a capability waiting for distribution. A rete-scoped identity surviving a move is worth having on one node ([ADR-0008](/docs/implementation/adr/0008-name-rete-mesh-cluster)), and the rename a move gives a node's own service, such as its ssh, is correct.
+*Revisit* the tie between a node-scoped service and its node when a design needs more than the name, such as a node vouching for its own services.
+*Rejected* admitting node scope alone while nothing is distributed, which binds a service's identity to a host for no reason.
 
 ### Authority and signers
 

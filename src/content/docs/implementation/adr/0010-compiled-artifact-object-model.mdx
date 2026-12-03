@@ -49,14 +49,16 @@ A vertex reaches each **peer** (adjacent vertex) over one or more **links**, and
 ```json
 "links": [
   { "type": "list", "members": [
-    { "name": "beta-pub",  "peer": "spiffe://flor.demo/vertex/beta/rete",  "via": { "type": "florio", "adapter": "via-link" } },
-    { "name": "beta-eth1", "peer": "spiffe://flor.demo/vertex/beta/rete",  "via": { "type": "udp", "adapter": "eth1", "addr": "10.0.1.6:5544" } },
-    { "name": "gamma",     "peer": "spiffe://flor.demo/vertex/gamma/rete", "via": { "type": "udp", "adapter": "internal", "addr": "10.0.0.7:5544" } }
+    { "name": "beta-pub",  "peer": "spiffe://acme.example/vertex/beta/rete",  "via": { "type": "florio", "adapter": "via-link" } },
+    { "name": "beta-eth1", "peer": "spiffe://acme.example/vertex/beta/rete",  "via": { "type": "udp", "adapter": "eth1", "addr": "10.0.1.6:5544" } },
+    { "name": "gamma",     "peer": "spiffe://acme.example/vertex/gamma/rete", "via": { "type": "udp", "adapter": "internal", "addr": "10.0.0.7:5544" } }
   ] }
 ]
 ```
 
 Each link carries a local `name` (the forwarding handle — `beta-pub` and `beta-eth1` are two links to the *same* peer), its `peer` (the remote mesh-vertex identity, for link-layer mTLS), and exactly one `via`, internally tagged on `type` — `{ "type": <adapter-type>, "adapter": <name>, …type-specific dial }`. A delegating adapter (FlorIO) carries no address (it hands dialing to the layer below); a UDP adapter carries `addr` (it terminates the wire), so the recursion boundary stays legible: the address surfaces at whichever layer owns the wire. The `via` `type` mirrors the referenced adapter's type (compiler-guaranteed consistent, validator-checked). `via` lives **only** here; the compiler assigns stable link names, and an operator's `paths.yaml` hop `via:` (the source-side link selector) compiles down to a link `name`.
+
+In C0's direct service routing, `peer` is instead the target service identity. One member represents each instance named in the service's `at:` list: every member has its own stable link name and `via`, all share that `peer`, and their member order preserves `at:` as their dial preference. Order is significant only among members sharing a peer. This repeated-peer meaning is C0-specific: in C1, repeated adjacent-vertex peers remain parallel links with no preference order. C1 retains multi-node service placement and still owes path validation and instance selection for it ([C1 Scope](/docs/implementation/c1-manual-mesh/scope#open-questions)); this ADR does not define that distributed-service routing.
 
 ### `ingress`/`egress` are pure flat allow-lists
 
@@ -69,15 +71,15 @@ mgmt contributes stable ACL-and-dial facts; ctrl contributes the routing realisa
 ```json
 {
   "schema_version": "1.0", "plane": { "ctrl": { "obeys_mgmt_version": 42 } },
-  "version": 17, "workload": "spiffe://flor.demo/workload/alpha/rete",
+  "version": 17, "workload": "spiffe://acme.example/workload/alpha/rete",
   "payload": {
     "active_links": [ "beta-pub", "gamma" ],
     "label_bindings": [
-      { "scope": "ingress", "target": "spiffe://flor.demo/service/api",
-        "initiator": "spiffe://flor.demo/user/alice",
+      { "scope": "ingress", "target": "spiffe://acme.example/service/api",
+        "initiator": "spiffe://acme.example/user/alice",
         "in":  { "link": "beta-pub", "label": 9 } },
-      { "scope": "egress",  "target": "spiffe://flor.demo/service/mongodb",
-        "initiator": "spiffe://flor.demo/service/api",
+      { "scope": "egress",  "target": "spiffe://acme.example/service/mongodb",
+        "initiator": "spiffe://acme.example/service/api",
         "out": { "link": "beta-pub", "label": 11 } }
     ],
     "forwarding_table": [
@@ -109,7 +111,7 @@ A workload's `io` channels carry no `direction` field: each `kind` fixes its dir
 
 ### The agent inventory is supervision-only, and paths use one root
 
-`agent.json` lists `workloads: [ { "name", "run" } ]` — a supervision inventory the agent reads without parsing any other payload. `run` is a plain argv naming the executable; all per-workload context (scope, roots, the verified config's path) is injected through the uniform spawn environment, so the agent applies no per-entry special-casing — a vertex launches exactly like any other program. The link/mesh engine distinction lives solely in the vertex payload, where the engine reads it. There is **no per-workload config path**: configs are located by `name` under fixed per-plane conventions in the scope's artifact root (`<name>.json` in the active mgmt set; `ctrl/<name>@v<K>.json` slots) — never a config-supplied resolution root — and each workload receives its own config's resolved path at spawn. Supervision metadata — the inventory, how the agent reaches the Coordinator (`sync`: its principal and the coordinator identity; the dial-out resolves through the agent's own `inbounds` entry), and the compiler-projected `inbounds` endpoint map (each inbound a typed `{ kind, addr }` so a new inbound protocol doesn't change the schema) — belongs in `agent.json`; engine internals stay in the vertex config.
+`agent.json` lists `workloads: [ { "name", "run" } ]` — a supervision inventory the agent reads without parsing any other payload. `run` is a plain argv naming the executable; all per-workload context (scope, roots, the verified config's path) is injected through the uniform spawn environment, so the agent applies no per-entry special-casing — a vertex launches exactly like any other program. The link/mesh engine distinction lives solely in the vertex payload, where the engine reads it. There is **no per-workload config path**: configs are located by `name` under fixed per-plane conventions in the scope's artifact root (`<name>.json` in the active mgmt set; `ctrl/<name>@v<K>.json` slots) — never a config-supplied resolution root — and each workload receives its own config's resolved path at spawn. Supervision metadata — the inventory, how often the agent polls the Coordinator (`sync`: the poll cadence alone, since the agent's principal is the node's, from `scope.json`, and the coordinator is reserved at a fixed location; the dial-out resolves through that principal's own `inbounds` entry), and the compiler-projected `inbounds` endpoint map (each inbound a typed `{ kind, addr }` so a new inbound protocol doesn't change the schema) — belongs in `agent.json`; engine internals stay in the vertex config.
 
 ### `agent.json` carries the ctrl-signer ACL *(revised)*
 

@@ -1,0 +1,461 @@
+---
+title: IP Integration
+description: Hostnames, aliases and ports for IP applications in C0
+---
+
+This page is C0's IP integration: how an IP application reaches a rete's services by the names and ports it already uses, at the nodes that serve them, and how the rete reaches a resource outside it on a principal's behalf. If you author a rete, [Naming services](#naming-services) shows what to declare and what clients need. If you build the compiler, an inbound or the outbound, start at [How a name resolves](#how-a-name-resolves) and [Reaching the upstream](#reaching-the-upstream). If you are changing the design, start at the [Shape](#shape) and the [Decision Log](#decision-log).
+
+## Naming services
+
+Acme's GitLab runs on a host that has joined the rete as the node `gitlab`, with a routable public address so the other nodes can reach it without NAT traversal. Its users know it as `gitlab.acme.example`, and as a service of the rete it keeps that name:
+
+```yaml
+services:                  # services.yaml
+  gitlab-web:
+    at: [gitlab]
+    upstream: 127.0.0.1:443
+    exposed_at: 443/tcp
+    aliases: [gitlab.acme.example]
+```
+
+`at:` lists the nodes that serve the service, and `upstream` is where they deliver its connections, an IP address or a DNS host name with a required port. `upstream_timeout` optionally bounds resolution and every connection attempt to the upstream's addresses together, defaulting to `10s`. `exposed_at`, which every service declares, is the port its clients dial and its protocol: `443/tcp`, or just `443`, a bare port meaning TCP. `aliases` are the names the application already has. An alias is dialled exactly as written, so GitLab's certificate, redirects and cookies keep working. It may be any host name, public or private, a bare intranet name such as `jira` included, except a name under `.rete` or `localhost` or one with an IP-shaped final label: all digits, or `0x` followed by one or more hexadecimal digits. The source spells it in lowercase, without a trailing dot, and an internationalised name in its `xn--` form.
+
+GitLab also serves git over ssh, under the same name at port 22. That is a second service, sharing the alias at its own port:
+
+```yaml
+services:                  # services.yaml, beside gitlab-web
+  gitlab-ssh:
+    at: [gitlab]
+    upstream: 127.0.0.1:22
+    exposed_at: 22/tcp
+    aliases: [gitlab.acme.example]
+```
+
+The port a client dials says which service it means: `gitlab.acme.example` reaches `gitlab-web` at 443 and `gitlab-ssh` at 22. Any number of services may share a name this way. What the validator refuses is a name and port claimed twice, even by one service.
+
+Every service also answers by its own name under each of the rete's hostname suffixes, which `rete.yaml` lists:
+
+```yaml
+rete:                      # rete.yaml
+  name: acme.example
+  hostname_suffixes: [acme.rete, corp.acme.example]
+```
+
+`rete init` scaffolds the short `acme.rete`, the rete's name with `rete` in place of its last label, which an operator may shorten as far as the bare `rete`. An operator adds the domain where the org's applications already live, `corp.acme.example`, so that each answers there by the name its users know: a service named `wiki` answers as `wiki.corp.acme.example`, with no alias. One more suffix is built in: the rete's own name under `.rete`, `acme.example.rete`, the one form no other rete on a host can share. So `gitlab-web` answers to four names at 443, and `gitlab-ssh` to the same four forms at 22:
+
+| Name | From |
+|---|---|
+| `gitlab.acme.example` | its alias |
+| `gitlab-web.acme.rete` | the scaffolded suffix |
+| `gitlab-web.corp.acme.example` | the declared suffix |
+| `gitlab-web.acme.example.rete` | the built-in suffix |
+
+A service that belongs to its node rather than to the rete, such as the host's own ssh, is keyed `<node>/<name>`, here `gitlab/ssh`, and carries no `at:`. Its derived names put the node before the suffix, as in `ssh.gitlab.acme.rete`, so no node is named after the first label of a rete nested below this one: beside a rete `dev.acme.example`, a node `dev` here would give its services that rete's names. On this host it listens at 2222, since GitLab's ssh holds 22, and an alias with a port of its own lets clients reach it at the usual one:
+
+```yaml
+services:                  # services.yaml, beside both
+  gitlab/ssh:
+    upstream: 127.0.0.1:2222
+    exposed_at: 2222/tcp
+    aliases: [gitlab.acme.example, ssh.gitlab.acme.example:22]
+```
+
+Both `gitlab.acme.example:2222` and `ssh.gitlab.acme.example:22` reach the host's ssh, the second at 22 alone, since an alias with a port of its own answers at that port and no other. An alias under a declared suffix outside `.rete` can also give a derived name a second port: `ssh.gitlab.corp.acme.example:22` adds 22 to the 2222 that name already answers at, while `ssh.gitlab.corp.acme.example` alone claims 2222 a second time and is refused. What each scope means for a service's identity is [Identity](/docs/implementation/c0-tended-tunnels/mgmt-plane/identity)'s.
+
+A resource outside the rete, such as a package registry or a code host, is declared the same way: as a service placed at exit nodes, whose upstream is the resource's host.
+
+```yaml
+services:                  # exits.yaml
+  crates-io:
+    at: [exit01, exit02]
+    upstream: crates.io:443
+    exposed_at: 443/tcp
+    aliases: [crates.io]
+```
+
+Listing two exits keeps the resource reachable while either one is, and their order says which is tried first. Each new connection starts at the instance that last worked and tries every instance once, wrapping around to the first; an exit that can't be reached or can't prove the service's identity is passed over within the connection. A target's rejection of the caller's authentication or access instead ends the attempt, since every instance applies the same policy. An exit that is reached but can't connect to the resource resets that connection, and the client's next one goes to the other exit. Once the resource connection is established, a later reset ends only that connection and leaves the exit preferred; a clean close propagates normally. Traffic otherwise stays with the instance that last worked; there is no automatic failback. Each exit holds its own credential for the service, minted into its bundle, so a node added to `at:` needs its bundle issued again. Who may reach it is granted by groups and roles, as for any service.
+
+An application reaches all of these through its principal's SOCKS5 inbound. A browser or shell environment dedicated to resources the rete exposes can send all its traffic to that inbound. A mixed-use client instead sends only the names the rete claims, including external resources exposed through exits, and reaches everything else directly, through a PAC or per-tool rules. Every client must hand the inbound the name rather than resolve the name itself: `socks5h://` for curl and git, proxy-side DNS in a browser, and a SOCKS-capable helper for ssh. The user guide covers each client. With no proxy, a client resolves names itself and bypasses the rete: a `.rete` name fails to resolve, while a name outside `.rete` reaches whatever DNS holds for it. With `socks5://`, the client still resolves locally but sends the resulting address to the proxy, which refuses it. A refusal says why:
+- *not allowed by ruleset*: this name and port are not available to the principal—the name may be unknown, filtered by access, or used at an unclaimed port; check the spelling and ask for access;
+- *connection refused*: the target explicitly rejected the caller's authentication or access;
+- *host unreachable*: no instance of the service could be reached;
+- *address type not supported*: the client resolved the name itself and sent an IP address; set it to hand the name to the proxy instead.
+
+curl prints which one it got, while a browser may show all of them as a single proxy error. A failure while connecting to the service's upstream resets the connection once it has opened. TCP carries no reason, so the client shows a plain connection reset, and the logs say why.
+
+## Shape
+
+**STRUCTURE**
+
+```log
+  subject     how an IP application reaches a rete's services by the names
+              and ports it already uses, at the nodes that serve them, and
+              how the rete reaches an IP resource outside it on a
+              principal's behalf
+
+  hostnames   derived    under each of the rete's hostname suffixes:
+                         <service>.<suffix> for a rete-scoped service,
+                         <service>.<node>.<suffix> for a node-scoped one
+                         <td>.rete is built in; the rest are declared
+              declared   aliases: an application's own hostname, on its
+                         service, dialled verbatim — gitlab.acme.example,
+                         jira.acme.local
+              every hostname names a service, and resolves to its identity
+
+  port        exposed_at, on every service: the protocol, tcp, and the
+              default port the service is reached at; an alias may name a
+              port of its own
+
+  source      rete.yaml       hostname_suffixes: [acme.rete, corp.acme.example]
+              services.yaml   at, upstream, upstream_timeout, exposed_at,
+                              aliases, per service
+
+                services:
+                  gitlab-web:
+                    at: [gitlab]
+                    upstream: 127.0.0.1:443
+                    exposed_at: 443/tcp
+                    aliases: [gitlab.acme.example]
+                  gitlab-ssh:
+                    at: [gitlab]
+                    upstream: 127.0.0.1:22
+                    exposed_at: 22/tcp
+                    aliases: [gitlab.acme.example]
+                  gitlab/ssh:
+                    upstream: 127.0.0.1:2222
+                    exposed_at: 2222/tcp
+                    aliases: [gitlab.acme.example, ssh.gitlab.acme.example:22]
+
+  names table in each vertex's artifact: every name-and-port pair the vertex
+              may resolve, with the identity it names, for the services its
+              egress table has rows for and no others
+
+  links       one member per service instance, in at: order; every member
+              carries the service's one peer identity, with its own stable
+              link name and via; order is significant only among members
+              sharing a peer
+
+  placement   at:, a non-empty list of the nodes serving a rete-scoped service,
+              each holding its own credential for the one identity; a
+              node-scoped service is served at its node, and carries no at:
+
+  upstream    an IP address or DNS host name with a required port; the placing
+              node resolves a name at each connection and tries every returned
+              address once in resolver order, all within upstream_timeout, a
+              positive finite duration per service, 10s by default
+
+  exits       an IP resource outside the rete is a service placed at an exit
+              node: its upstream the resource's host, its alias the
+              resource's name — crates-io, upstream crates.io:443
+
+  instances   a service placed at several nodes, at: [exit01, exit02], is
+              dialled from the instance that last worked, otherwise the
+              first, trying every instance once in circular order; traffic
+              stays where it last worked, with no automatic failback; its
+              instances share its one upstream
+```
+
+**FLOW**
+
+```log
+  compile     every name-and-port pair checked by the name rules and claimed
+              once in the rete; per vertex, the pairs of the services it may
+              reach written into its names table
+
+  connect     a SOCKS5 CONNECT arrives at an inbound bound to one principal
+                the name is lowercased and loses one trailing dot
+                ├─ an IP address             → refused: 0x08
+                ├─ no row for (name, port)   → refused: 0x02; no dial
+                └─ a row                     → its service
+                     ├─ its egress row lacks the inbound's principal
+                     │                       → refused: 0x02; no dial
+                     └─ otherwise            → its candidates, from the last
+                          worked or first, each once in circular order, each
+                          a dial by the same identity
+                          ├─ unreachable, no answer, or target identity not
+                          │  proven            → the next candidate; after
+                          │                      every candidate fails: 0x04
+                          ├─ the target rejects the caller's authentication
+                          │  or access         → refused: 0x05; no other candidate
+                          └─ connected         → the client is answered,
+                                                 and bytes flow
+
+  serve       after authentication, the target's access check, then its
+              upstream
+                ├─ access refuses → close with not_allowed; before the client
+                │                   reply the inbound answers 0x05, after it
+                │                   resets the client; the instance stays preferred
+                ├─ upstream connect fails
+                │                 → reset with refused or unreachable; the
+                │                   inbound resets the client; the next
+                │                   connection starts at the following instance
+                ├─ established upstream resets or breaks
+                │                 → reset with upstream_lost; the inbound
+                │                   resets the client; the instance stays preferred
+                └─ upstream closes cleanly
+                                  → propagate FIN; the instance stays preferred
+```
+
+**RULES**
+
+```log
+  syntax      a name is a host name of one label or more: letters, digits
+              and hyphens, no label starting or ending with a hyphen, 1–63
+              octets a label, 253 in all
+              one spelling in the source: lowercase, A-labels, no trailing
+              dot, never templated
+
+  upstreams   an IP literal or ordinary DNS host name, with a required port
+              and brackets for IPv6; single labels, localhost, uppercase and
+              one trailing dot are accepted; alias exclusions and spelling
+              rules do not apply; the OS resolver receives the name as written
+
+  excluded    an IP-shaped final label is all digits or 0x plus one or more
+              hexadecimal digits
+              aliases    .rete and below it; localhost and below it; an
+                         IP-shaped final label
+              suffixes   localhost and below it; an IP-shaped final label;
+                         a suffix may sit under .rete
+
+  uniqueness  a name and a port reach one service in the rete; the built-in
+              names stay unique on any host, no node being named after the
+              first label of a rete nested below
+
+  matching    case-insensitive, one trailing dot dropped; an alias names
+              exactly the host it spells
+
+  ports       the port is read only where the name is resolved; every port
+              of a service reaches its one upstream
+
+  readers     every reader of a service hostname checks it by the same rules:
+              the validator, the vertex, and any tool writing a host's names
+              into a client's configuration
+
+  reach       a name resolves only at an inbound, and only when the client
+              hands it the name
+
+  clients     a dedicated browser or shell may send all traffic to the inbound;
+              a mixed-use client sends only names the rete claims, external
+              exit resources included, and reaches everything else directly
+
+  requests    an IP address sent to the SOCKS5 inbound is an unsupported
+              address, refused before a connection to a name begins; it is
+              not one of the connection outcomes named apart from an inbound
+
+  rejection   a target's rejection of the caller's authentication or access
+              is terminal and does not demote the instance; a candidate that
+              cannot prove the expected target identity is a failed dial
+
+  refusals    every local name, port or egress refusal is 0x02, with no dial;
+              an explicit target refusal is 0x05; exhausted candidates are
+              0x04; the SOCKS5 inbound sends no 0x03
+
+  outcomes    connected, unknown name, not allowed, unreachable, refused;
+              an inbound answers with those it learns before replying, and
+              a target reports the rest after authentication, with QUIC's
+              own close and reset codes
+
+  wire        0x01 not_allowed, close; 0x02 refused, 0x03 unreachable and
+              0x04 resolve_failed, reset during upstream connect; 0x05
+              upstream_lost, reset after establishment; only the connect
+              failures demote
+
+  hosts       an inbound is bound to one principal of one rete, so a name two
+              retes share resolves per inbound; a tool serving the whole host
+              settles it on the host
+```
+
+## How a name resolves
+
+The validator checks every alias and hostname suffix by the name rules, and claims each name-and-port pair once in the rete. The compiler then writes a names table into each vertex's artifact: every pair the vertex may resolve, each with the identity it names, for the services its egress table has rows for. It expands the derived hostnames under every suffix, a name belonging to the longest suffix it ends in, alongside the aliases, each alias at its own port or at its service's `exposed_at`. A vertex refuses a table whose names break the rules, as every reader of a service hostname does.
+
+A SOCKS5 CONNECT arriving at an inbound resolves against that table:
+1. The inbound lowercases the name and drops one trailing dot.
+2. It refuses an IP address as an address type it doesn't support (`0x08`).
+3. It looks the name and port up once. No exact row is a local ruleset refusal (`0x02`), whether the name is unknown, filtered by access, or used at an unclaimed port; no instance is selected or dialled.
+4. An exact row names a service. If that service's egress row lacks the inbound's principal, the connection is *not allowed by ruleset* (`0x02`).
+5. Otherwise the inbound connects to the service by identity, and the target's access check decides, as for any connection.
+
+An inbound is bound to one principal of one rete, so it resolves that rete's names alone, and nothing makes a name unique across the retes a host has joined. Whatever serves the whole host, such as a PAC, settles a name two of them claim on the host, through `flor` across every scope, and reports the name rather than routing it to either.
+
+## Reaching the upstream
+
+A rete-scoped service is served at every node its `at:` lists, each node holding its own credential for the service's one identity, and a node-scoped service at its own node. The compiler emits one `links` member per instance in `at:` order, all with the service's `peer` identity and each with its own stable link name and `via`. The vertex remembers the instance that last worked for the target while it runs, starts there or at the first, and tries every instance once in circular order. An instance that is unreachable, gives no definitive answer, or cannot prove the expected target identity is passed over. A target's rejection of the caller's authentication is instead a terminal *refused*, answered as `0x05` when learnt before the reply, and does not move to another instance or change the remembered one. The client is answered once a connection to an authenticated instance is established. Traffic stays with the instance that last worked until a relevant failure or a restart; there is no automatic failback.
+
+The instance's vertex acts only on an authenticated connection: it runs the access check, then connects to the service's upstream. An access refusal closes the connection with `0x01 not_allowed`. If the inbound learns it before answering the client, the reply is `0x05`; after the reply, the inbound resets the client's TCP connection. The instance stays preferred either way, since another instance applies the same policy. When the upstream names a host, the vertex resolves it through the node's own resolver at each connection and tries every returned address once in resolver-provided order. Resolution and all address attempts share the service's `upstream_timeout`, a positive finite duration defaulting to `10s`; if every reached address refuses, the outcome is refused, otherwise an attempt without a connection is unreachable. The stream between the vertices carries the client's bytes and nothing else, so the target reports an upstream connect failure with QUIC's own codes. It resets the stream with a code when the upstream refuses or can't be reached, a name that fails to resolve and a connection that times out included. The inbound then resets the client's TCP connection, and that instance stops being the one that last worked, so the next connection starts at the following instance in circular order. Once the upstream connection is established, a clean close propagates as a normal FIN and leaves preference unchanged. A later reset or break resets the stream with `upstream_lost`; the inbound resets the client's TCP connection, but the instance stays preferred.
+
+A connection's outcome is named apart from any inbound. Each inbound maps what it learns before answering to what its own protocol can say. A SOCKS5 request carrying an IP address is rejected before any connection outcome, as *address type not supported* (`0x08`). The SOCKS5 answers are:
+
+| Before answering | SOCKS5 reply |
+|---|---|
+| a dial succeeded | succeeded (`0x00`) |
+| the request carried an IP address instead of a name | address type not supported (`0x08`) |
+| no exact name-and-port row exists, or its egress rule refuses the caller | not allowed by ruleset (`0x02`) |
+| the target's authentication or access check rejects the caller | connection refused (`0x05`) |
+| unreachable: no instance could be dialled | host unreachable (`0x04`) |
+
+After authentication, the target uses these fixed QUIC application error codes, independent of QUIC's transport alerts and of the inbound's replies:
+
+| Target-reported reason | Signal | Code | Demotes instance? |
+|---|---|---:|---|
+| `not_allowed`: the target's access check refuses | connection close | `0x01` | No |
+| `refused`: the upstream connect refuses | stream reset | `0x02` | Yes |
+| `unreachable`: the upstream connect cannot complete | stream reset | `0x03` | Yes |
+| `resolve_failed`: the upstream name cannot be resolved | stream reset | `0x04` | Yes |
+| `upstream_lost`: the established upstream resets or breaks | stream reset | `0x05` | No |
+
+A target-reported failure learnt after that reply resets the client's TCP connection, which TCP gives no reason for, and the logs at both ends record why.
+
+An exit is nothing more than this: a service whose upstream is outside the rete.
+
+## Decision Log
+
+Entries are grouped by what a future change would be touching.
+
+### Names
+
+**IPI-C0-01. Name services, and only services, under each of the rete's hostname suffixes, `<td>.rete` built in.**
+Under each suffix, a rete-scoped service answers as `<service>.<suffix>` and a node-scoped one as `<service>.<node>.<suffix>`, and no other kind has a hostname. `<td>.rete` is built in, and no source removes it. `rete.yaml`'s `hostname_suffixes` lists the rest: a short form such as `acme.rete`, which `rete init` scaffolds by putting `rete` in place of the trust domain's last label; the bare `rete`; or a domain where the rete's applications already live, such as `corp.acme.example`. The longest suffix a name ends in decides, and the validator refuses a node named after the inner label of two nested suffixes one label apart.
+*Because* services are what an application dials by name.
+*Because* the everyday name should be short and familiar while every service keeps one name unique on any host, given the rule for nested retes ([ID-C0-35](/docs/implementation/c0-tended-tunnels/mgmt-plane/identity#decision-log)), and suffixes are a rete's own data, so a rete picks its forms without the product promising any of them.
+*Accepting* that a suffix outside `.rete` fails open: a client that bypasses the proxy gets whatever public DNS holds for the name. Also that `.rete` is unregistered, and a registered alternative would reopen the built-in suffix.
+*Rejected*:
+- the long form alone, which leaves `db.acme.org.rete` as the everyday name;
+- short forms built into the product, `gitlab.rete` or a rete's nickname, which only a major version could withdraw;
+- hostnames under the trust domain without `.rete`, which fail open and rest on a trust domain the operator owns, which nothing checks;
+- node hostnames, `gitlab.acme.rete:22` reaching node `gitlab`'s service exposed at 22, beside the node-scoped form or in its place: a name would then mean a node at some ports and a rete-scoped service at others, and say nothing of a service's scope or name;
+- a `node` label after the node, `<service>.<node>.node.<suffix>`, which lengthens every node-scoped name and reserves a label in every trust domain;
+- scaffolding the short form from the trust domain's first label, which makes `corp.acme.org` a bare `corp.rete`;
+- a field named `domains`, which beside the trust domain reads as more of them.
+
+**IPI-C0-02. Let a service declare aliases: the hostnames its application already has, dialled verbatim.**
+`aliases` is a list on the service's entry. An alias is a hostname of the service like a derived one, and names exactly the host it spells. It may sit under any domain, public or private, that IPI-C0-03 does not exclude.
+*Because* an application's certificate, external URL, redirects and cookies are bound to its own name, and the client puts the name it dialled into its TLS server name and Host header, which the rete forwards without reading.
+*Accepting* that an alias under a public domain answers for the applications pointed at the rete. A rete's operator can claim `bank.com` for them, though TLS refuses any certificate the operator can't get.
+*Revisit* a wildcard for one service behind a subtree, such as GitLab Pages, when a pilot needs one: a wildcard row, with exact names under it taking precedence.
+*Rejected*:
+- an alias under `.rete` mapped to the application's name, which brings back the certificate error and the redirect around the proxy;
+- private names only, which refuses the commonest corporate naming;
+- a list in `rete.yaml` of the domains a rete's aliases may use, which settles for the operator what each host decides (IPI-C0-08);
+- a top-level collection keyed by alias, which splits a service's description in two.
+
+**IPI-C0-03. Spell an alias or hostname suffix once, lowercase, as a DNS name, and exclude forms clients cannot proxy.**
+An alias or hostname suffix is one label or more of letters, digits and hyphens, with no label starting or ending with a hyphen, 1–63 octets a label and 253 in all. The source spells it once: lowercase, which the validator enforces; A-labels for an internationalised name; no trailing dot; never a template. A final label is **IP-shaped** when it is all digits or is `0x` followed by one or more hexadecimal digits. No alias sits under `.rete` or `localhost` or has an IP-shaped final label. No hostname suffix sits under `localhost` or has an IP-shaped final label; a suffix may sit under `.rete`.
+*Because* an alias is dialled as the application already is, bare intranet names (`jira`) included, and one spelling makes a collision a string comparison. `.rete` names are derived rather than declared as aliases, while built-in and scaffolded suffixes legitimately sit there. `localhost` never reaches a proxy. A client can canonicalize a decimal, octal or hexadecimal IP-shaped final label into an address, so such a name arrives as an address rather than reaching the names table; neither an alias nor a suffix may use it.
+*Revisit* Unicode labels, compiled to A-labels, when a pilot's names need them.
+*Rejected* requiring two labels, which refuses the bare intranet names aliases exist for.
+
+**IPI-C0-04. Claim each name and port once in the rete, and check every service hostname wherever it is read.**
+A name-and-port pair, derived or declared, reaches one service, and the validator refuses a second claim, the same service's included. Every reader of a service hostname checks it by the same rules, kept once with the name rules: the validator over the source, the vertex over its artifact, and any tool writing a host's names into a client's configuration.
+*Because* the pair is what an inbound looks up. And a signed artifact proves who wrote a name, not that it is safe for the next program: a host in several retes reads names from operators who don't trust each other, and may write them into a PAC file, which is JavaScript.
+*Rejected* checking in the validator alone, which leaves every later reader trusting another operator's validator.
+
+### Ports
+
+**IPI-C0-05. Reach a service at the port it is exposed at, and let an alias name its own.**
+Every service declares `exposed_at: <port>[/tcp]`: the protocol, and the default port for its derived hostnames and aliases. An alias may name a port of its own (`ssh.gitlab.acme.example:22`), never a protocol. Several services may share a name at distinct ports. The port is read only where the name resolves, and every port of a service reaches its one upstream.
+*Because* a legacy address is a name and a port, while a service keeps one identity, one upstream and one access rule, so GitLab's web and ssh are two services sharing GitLab's name. A DNS query carries no port, so a name has to be bound to its ports in advance for any inbound that answers names.
+*Accepting* TCP alone, a bare port meaning TCP; and that a service reached on two ports with two upstreams is two services.
+*Rejected*:
+- ignoring the port, which leaves GitLab's ssh unable to share its name;
+- one identity across ports with access and backends per port, which needs the port at the target and splits one identity's access;
+- a service without a port answering on every port, which an inbound answering names can't serve;
+- the field named `port`, misleading beside the upstream's own port, or `published`, which every service already is.
+
+### Resolution
+
+**IPI-C0-06. Compile each vertex a names table, and resolve a name by its name and port.**
+A vertex's artifact carries every name-and-port pair the vertex may resolve, each with the identity it names, for the services its egress table has rows for and no others. The compiler expands the derived hostnames, `<td>.rete`'s included, alongside the aliases. An inbound normalises a name and looks the pair up once, with no order among forms. A name only resolves: the access check judges the identity it resolved to.
+*Because* resolution, the access check and dialling are separate layers ([ADR-0007](/docs/implementation/adr/0007-decouple-naming-identity-routing)), and the artifact gives the other two tables of their own. The compiler already computes every pair to check uniqueness, and a node learns only what its own principals may reach.
+*Accepting* a table that grows with services times suffixes, and that a well-formed name the table doesn't hold is unknown.
+*Rejected*:
+- the inbound deriving names from the suffixes, a parser on every node for what the compiler already derived;
+- names on the egress rows, which puts naming inside the access table;
+- a table per principal, a second, weaker access decision.
+
+**IPI-C0-07. Match a name as DNS does, accept only a name, and make every local refusal the same ruleset answer.**
+An inbound compares names ASCII case-insensitively and drops one trailing dot. A name reaches a service only when the client hands the inbound the name; an IP address is refused as an unsupported address type (`0x08`). No exact name-and-port row is a local refusal (`0x02`), whether the name is unknown, filtered by access, or used at an unclaimed port; no instance is selected or dialled. An exact row whose egress rule lacks the inbound's principal gets the same `0x02`. A target's explicit rejection of the caller's authentication or access is refused (`0x05`) when learnt before the reply. Exhausted candidates are host unreachable (`0x04`).
+*Because* DNS compares names case-insensitively and treats a trailing dot as the same name, and only a name says which service is meant, since two services can share an address and even a port. The inbound's ruleset admits only a known, allowed pair, so every local failure gets one answer that does not depend on which other principals share the vertex. A selected target's refusal is a different event, and candidate exhaustion says that no host was reachable, not that a network was proved unreachable.
+*Accepting* that `0x02` does not distinguish a typo from a missing grant or an unclaimed port; the user guide says to check the name and port and ask for access. Every application must hand the proxy its names, which the guide sets up client by client. A dedicated browser or shell is used only for resources the rete exposes; a mixed-use client needs name-selective routing. A local caller learns which resources its operator offers and which names its node holds.
+*Revisit* an inbound answering DNS on the host, for clients that resolve names themselves.
+*Rejected*:
+- split local replies by whether another principal makes a name visible, which gives the same caller different answers on different vertices;
+- a per-principal names view solely to make those replies consistent, which the uniform `0x02` already does;
+- exposing every rete name so missing grants can be distinguished, which defeats per-node filtering;
+- a name-only wrong-port lookup, which adds a second query and reveals name visibility without changing the refusal;
+- `0x03` for exhausted candidates, which asserts a network failure the initiator cannot reliably establish;
+- mapping an IP address back to a name, when an address names no service.
+
+**IPI-C0-08. Resolve a name against its inbound's rete, and settle names a host's retes share on the host.**
+An inbound is bound to one principal of one rete ([ID-C0-07](/docs/implementation/c0-tended-tunnels/mgmt-plane/identity#decision-log)), so a name resolves against that rete, and nothing makes a name unique across a host's retes. A tool serving the whole host, such as a host-wide inbound, a PAC or a local connector, settles a name two retes share on the host, through `flor` across every scope. It reports the name rather than routing it to either. An operator's compile, which sees one rete, settles nothing here.
+*Because* two operators can't coordinate their names, and only the inbound says which rete an application meant.
+*Rejected* refusing at enrollment a scope whose names clash with another's, which any later change to either rete defeats.
+
+### Upstreams and exits
+
+**IPI-C0-09. Call the delivery address `upstream`, and let it name a DNS host the placing node resolves.**
+A service's `upstream` is an IP literal or an ordinary DNS host name, with a required port and brackets for IPv6. Single-label names and `localhost`, uppercase and one trailing dot are accepted; A-labels are accepted, with no Unicode conversion. Rete alias exclusions and spelling rules do not apply: the placing node's OS resolver receives the name as written, never Florete's names table. `upstream_timeout` is a positive finite duration per service, defaulting to `10s`. At each connection the node resolves the name and tries every returned address once in resolver-provided order, with resolution and all attempts sharing the one deadline. If every reached address refuses, the outcome is refused; otherwise an attempt without a connection is unreachable.
+*Because* `upstream` is the artifact's own word and says which side it is, beside `exposed_at`. Only the placing node sees the right view of a name, public DNS for an external resource and the corporate resolver for an internal one, and resolving per connection honours the record's TTL. Ordinary DNS syntax serves legacy delivery names without making them Florete identities. Resolver order preserves the system's address selection and DNS round-robin behavior, while the shared deadline prevents a long address list from multiplying the wait.
+*Accepting* that the node trusts its resolver, that later addresses share the time left by earlier ones, and that a name failing to resolve fails the connection with a reason of its own. A0's static Linux build resolves through DNS (`/etc/resolv.conf`) and `/etc/hosts`, not NSS: a name available only through mDNS, SSSD or a directory needs an IP-literal upstream.
+*Revisit* parallel address attempts and Unicode conversion when a pilot needs them.
+*Rejected*:
+- `addr`, ambiguous beside `exposed_at`;
+- `target`, which is a connection's role ([ID-C0-15](/docs/implementation/c0-tended-tunnels/mgmt-plane/identity#decision-log));
+- resolving at compile time, on the wrong network at the wrong time;
+- resolving once at load, which holds an address past its TTL;
+- applying the rete-name rules to upstreams, which confuses a local delivery instruction with a Florete name;
+- platform-specific resolver extensions such as underscores, which are not ordinary DNS hostnames;
+- an unbounded OS timeout, which can wait for minutes, or a fixed timeout, which an operator cannot tune.
+
+**IPI-C0-10. Reach a resource outside the rete as a service placed at an exit.**
+An external resource is a service like any other, placed at an exit node: its upstream is the resource's host, its alias the resource's name, its access set by groups and roles, one service per host. A name the vertex's names table does not hold is not available to the caller, never forwarded, and SOCKS5 answers not allowed by ruleset (`0x02`).
+*Because* one identity per resource keeps access per resource, every protocol is served and not TLS alone, and nothing beyond a host-name upstream is needed. A service costs a table entry and one credential on the node that places it.
+*Accepting* a long list for a site whose pages pull from many hosts.
+*Revisit* with exits of their own: a compact form for many resources, forwarding to the name a client dialled within an allow-list the exit checks, wildcards with it, filtering, and distribution.
+*Rejected*:
+- reading the client's TLS server name at the exit, which serves TLS alone and fails under Encrypted Client Hello;
+- an identity generated per dialled name, which needs an online issuer;
+- passing unclaimed names straight out of the local vertex, which fails open: a mistyped rete name silently goes to public DNS, and traffic the user believes the rete carries leaves it unseen.
+
+### Instances
+
+**IPI-C0-11. Place a rete-scoped service with `at:`, a list of the nodes serving it.**
+`at:` is always a non-empty list, `at: [gitlab]` for one node, and only a rete-scoped service carries it; a node-scoped service is its node's ([ID-C0-36](/docs/implementation/c0-tended-tunnels/mgmt-plane/identity#decision-log)), and its key names the node. The validator refuses `at: []`, since a service has no disabled-by-empty-placement state. Each node in the list holds its own credential for the service's identity, minted in its own bundle, and every instance shares the service's one upstream. The compiler emits one `links` member per instance in `at:` order, all carrying the service's `peer` identity and each with its own stable link name and `via`; order is significant only among members sharing a peer.
+*Because* placement is not identity, so it is written apart from the name. One form, the list, keeps parsing and validation simple, and a node-scoped key already states its node. `links` already carries each candidate's identity and dial address, so no second projection is needed.
+*Accepting* one upstream for every instance, and that candidate order is part of the signed payload and must survive parsing and transport resolution.
+*Revisit* an upstream per instance when a replicated service's instances need upstreams that no single name or address covers.
+*Rejected*:
+- `at:` on a node-scoped service, checked against its key: the same fact twice;
+- placement declared on the nodes, which separates it from the upstream and splits a service across files;
+- a list of `{ at, upstream }` instances, heavier for the common case;
+- a separate target-to-candidates table, which repeats what `links` holds;
+- nesting instances inside one link member, which hides each instance's address and stable link identity.
+
+**IPI-C0-12. Dial each instance once from the one that last worked, and let an upstream connect failure move the next connection on.**
+A service placed at several nodes (IPI-C0-11) gives each initiating vertex its candidates in the declared order, all sharing the service's one upstream. The vertex remembers the candidate that last worked for the target in memory, starts there or at the first, and tries every candidate once in circular order. An unreachable candidate, one that gives no definitive answer, or one that cannot prove the expected target identity moves to the next candidate; after every candidate fails, the reply is `0x04`. The client is answered once a connection to an authenticated instance is established, and that candidate is remembered. Traffic stays there until a relevant failure or a restart, with no automatic failback. A target's rejection of the caller's authentication or access is terminal *refused*, answered as `0x05` when learnt before the reply: it never tries another instance or changes the remembered one. An upstream connect failure the target reports afterwards (IPI-C0-13) resets the client's TCP connection and demotes that instance, so the next connection starts at the following candidate in circular order. Once the upstream is established, a later reset or break resets the client with `upstream_lost` and leaves preference unchanged; a clean close propagates normally.
+*Because* circular traversal reaches a healthy instance wherever the remembered one sits in the list, and stickiness keeps new connections off one that just failed. The declared order is the initial preference and traversal order, not a promise that the first instance normally carries traffic. Every instance applies the same identity and access policy, so a rejection of the caller is a definitive answer rather than instance unavailability.
+*Because* the vertices speak plain QUIC: a target acts only once mTLS has authenticated the connection, and can report a failure only by closing or resetting, never confirm its upstream before the client is answered.
+*Accepting* that after a failure a backup remains preferred until it fails or the vertex restarts; that an exit reached but unable to reach its resource fails one connection, the client's next going to the next exit; and that an established connection dies with its instance. A target's rejection of the caller can also arrive just after local establishment and the SOCKS5 success, when it resets the connection with the reason logged and still does not demote the instance.
+*Revisit* when services on several nodes get a design of their own: choice, load, health and failback. Also the target's decision confirmed before the client is answered, falling over within the connection where appropriate, once the vertices speak a protocol on the stream.
+*Rejected*:
+- racing every instance, which doubles the handshakes;
+- trying another instance after the target rejects the caller, which shops for a different policy answer;
+- timed failback, which adds health and timing policy A0 does not need;
+- never demoting after a successful dial, which leaves an exit that cannot connect to its upstream preferred indefinitely;
+- inferring an upstream's phase from bytes or elapsed time, when the target already knows whether its connect succeeded;
+- demoting on every upstream reset, which treats ordinary termination of an established connection as instance failure;
+- the access check or the upstream connection before the handshake completes, which acts on input nobody has authenticated;
+- closing the client's connection gracefully, which reads as an empty reply rather than a failure;
+- holding the answer a while to catch an early refusal, which slows every valid connection to serve a rare failure.
+
+### Outcomes
+
+**IPI-C0-13. Name a connection's outcomes apart from any inbound, and let a target report its failures with QUIC's own codes.**
+A connection to a name ends in one of five outcomes: connected; an unknown name, which has no exact name-and-port row; not allowed, by the initiator's egress row; unreachable, when no instance can be dialled or its upstream connect can't complete, a name that fails to resolve and a connection that times out included; and refused, when the target rejects the caller's authentication or access or the upstream connect refuses. Before answering, the initiator learns whether no exact row exists or its egress row refuses (`0x02`), the target rejects the caller (`0x05`), or an instance could be dialled (`0x00` or `0x04`). A SOCKS5 request carrying an IP address is request validation rather than a connection to a name, and is refused as address type not supported (`0x08`) before these outcomes. The target reports the rest after authentication with the fixed QUIC application error codes above, on the connection's close when its access check refuses and on the stream's reset when its upstream connect refuses or can't complete. Once the upstream is established, a clean close propagates as FIN, while a later reset or break resets the stream with `upstream_lost`. This later termination is a disconnect reason, not a sixth connection outcome, and does not demote the instance. The stream carries the client's bytes and nothing else. The inbound resets the client's TCP connection on a target-reported failure learnt after answering, and the log records the outcome or disconnect reason.
+*Because* each outcome answers a question a user can act on where the vertex has the evidence: check the name, ask for access, check the port or service, or wait for the path. Request validation stays with the inbound because an address-type mistake can occur only where a protocol admits both names and addresses. The target alone knows whether its upstream connect succeeded, so it can distinguish a failed new connection from ordinary termination of an established one without timing or traffic heuristics.
+*Because* every QUIC application chooses the codes it closes and resets with, so a small fixed application-code table is the floor QUIC sets rather than a protocol of our own. Outcomes named apart from any inbound let an inbound answering DNS, or a MASQUE one, say less than SOCKS5 or more.
+*Accepting* that a client shows a SOCKS5 refusal as it chooses: curl prints the reply code, while Chromium reports every SOCKS5 failure as one error and keeps the code in its net log. Also that a target-reported failure learnt after the success reply reaches the client as a reset TCP connection, which carries no reason: the client shows a plain connection reset, and the log alone says why.
+*Rejected*:
+- SOCKS5's codes on the wire, which bind every later inbound to one protocol's vocabulary;
+- host unreachable for every failure, which makes an outage read as a typo;
+- general failure (`0x01`) for an unreachable path, which reads as a fault in the proxy.
